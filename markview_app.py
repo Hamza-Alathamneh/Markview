@@ -1,6 +1,7 @@
-"""A native Markdown editor with embedded Crossnote preview for Qt 6 / Wayland."""
+"""A native Markdown and HTML editor with embedded Qt WebEngine preview for Qt 6 / Wayland."""
 import argparse
 import codecs
+import html
 from pathlib import Path
 import re
 import sys
@@ -10,12 +11,17 @@ from PySide6.QtGui import (
     QAction, QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QKeySequence,
     QSyntaxHighlighter, QTextCharFormat, QTextDocument,
 )
-from markview_complete import IMAGE_EXTENSIONS, MarkdownEditor
+from markview_complete import HTML_EXTENSIONS, IMAGE_EXTENSIONS, MarkdownEditor
 from markview_settings import (
     SettingsDialog, load_preferences, resolve_editor_font, resolve_preview_font,
     save_preferences,
 )
 from markview_spell import SpellChecker
+from markview_syntax import (
+    CODE_TOKEN_COLORS, decode_fence_state, encode_fence_state, is_fence_close,
+    normalize_double_backtick_fences, parse_fence_open, resolve_lang_id,
+    tokenize_code_line,
+)
 from markview_theme import THEMES, appearance_settings, apply_theme, saved_theme
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
@@ -23,15 +29,29 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+MARKDOWN_EXTENSIONS = {".md", ".markdown", ".mdown", ".mkd"}
+LINKABLE_EXTENSIONS = MARKDOWN_EXTENSIONS | HTML_EXTENSIONS
+
 
 class MarkdownHighlighter(QSyntaxHighlighter):
     theme = 'dark'
+    mode = 'markdown'
+
+    _JS_KEYWORDS_RE = re.compile(
+        r'\b(?:const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|'
+        r'class|extends|new|this|super|import|export|default|from|async|await|try|catch|finally|'
+        r'throw|typeof|instanceof|in|of|true|false|null|undefined|void)\b'
+    )
 
     def __init__(self, document, spell=None):
         super().__init__(document)
         self.spell = spell
 
     def highlightBlock(self, text):
+        if self.mode == 'html':
+            self._highlight_html_block(text)
+            return
+
         stripped = text.strip()
         prev = self.previousBlockState()
         if self.currentBlock().blockNumber() == 0 and stripped == "---":
@@ -42,19 +62,34 @@ class MarkdownHighlighter(QSyntaxHighlighter):
             self.setCurrentBlockState(0 if stripped in ("---", "...") else 3)
             self.paint(0, len(text), "#b2a1df")
             return
-        if text.lstrip().startswith(("```", "~~~")):
-            self.setCurrentBlockState(0 if prev == 1 else 1)
-            self.paint(0, len(text), "#e6be7a")
-            return
-        if prev == 1:
-            self.setCurrentBlockState(1)
-            self.paint(0, len(text), "#e6be7a")
-            return
-        if stripped == "$$":
-            self.setCurrentBlockState(0 if prev == 2 else 2)
-            self.paint(0, len(text), "#b2a1df")
+        fence_state = decode_fence_state(prev)
+        if fence_state is not None:
+            fence_char, fence_len, lang_id, substate = fence_state
+            if is_fence_close(text, fence_char, fence_len):
+                self.setCurrentBlockState(0)
+                self.paint_token(0, len(text), 'fence')
+                return
+            tokens, next_substate = tokenize_code_line(text, lang_id, substate)
+            self.setCurrentBlockState(encode_fence_state(fence_char, fence_len, lang_id, next_substate))
+            for start, length, kind in tokens:
+                self.paint_token(start, length, kind)
             return
         if prev == 2:
+            self.setCurrentBlockState(0 if stripped == "$$" else 2)
+            self.paint(0, len(text), "#b2a1df")
+            return
+        opened = parse_fence_open(text)
+        if opened is not None:
+            fence_char, fence_len, raw_lang, marker_span, lang_span = opened
+            lang_id = resolve_lang_id(raw_lang)
+            self.setCurrentBlockState(encode_fence_state(fence_char, fence_len, lang_id, 0))
+            self.paint_token(marker_span[0], marker_span[1] - marker_span[0], 'fence')
+            if lang_span is not None:
+                self.paint_token(lang_span[0], lang_span[1] - lang_span[0], 'fence_lang')
+                if lang_span[1] < len(text):
+                    self.paint_token(lang_span[1], len(text) - lang_span[1], 'fence')
+            return
+        if stripped == "$$":
             self.setCurrentBlockState(2)
             self.paint(0, len(text), "#b2a1df")
             return
@@ -64,7 +99,7 @@ class MarkdownHighlighter(QSyntaxHighlighter):
             (r"^#{1,6}\s+.*", "#8edbcc", True),
             (r"^\s*(?:[-*+] |\d+\. |>).*", "#acbfe6", False),
             (r"\*\*.+?\*\*|__.+?__", "#f1d3a1", True),
-            (r"`[^`]+`", "#e6be7a", False),
+            (r"``.+?``|`[^`]+`", "#e6be7a", False),
             (r"!?\[[^\]]*\]\([^)]*\)", "#9fc4fa", False),
             (r"</?[^>]+>", "#b2a1df", False),
         ]:
@@ -75,6 +110,105 @@ class MarkdownHighlighter(QSyntaxHighlighter):
             for start, length, _ in self.spell.find_misspelled(text):
                 self.paint_spelling_error(start, length)
 
+    def _highlight_html_block(self, text):
+        prev = self.previousBlockState()
+        state = prev if prev in (10, 11, 12) else 0
+
+        if state == 10:
+            end_idx = text.find("-->")
+            if end_idx == -1:
+                self.setCurrentBlockState(10)
+                self.paint(0, len(text), "#acbfe6")
+                return
+            self.paint(0, end_idx + 3, "#acbfe6")
+            state = 0
+            pos = end_idx + 3
+        else:
+            pos = 0
+
+        if state == 11:
+            close_match = re.search(r"</style\s*>", text, re.IGNORECASE)
+            css_end = close_match.start() if close_match else len(text)
+            self._highlight_css_span(text, 0, css_end)
+            if not close_match:
+                self.setCurrentBlockState(11)
+                return
+            self.paint(close_match.start(), close_match.end() - close_match.start(), "#8edbcc", True)
+            state = 0
+            pos = close_match.end()
+        elif state == 12:
+            close_match = re.search(r"</script\s*>", text, re.IGNORECASE)
+            js_end = close_match.start() if close_match else len(text)
+            self._highlight_js_span(text, 0, js_end)
+            if not close_match:
+                self.setCurrentBlockState(12)
+                return
+            self.paint(close_match.start(), close_match.end() - close_match.start(), "#8edbcc", True)
+            state = 0
+            pos = close_match.end()
+
+        self.setCurrentBlockState(0)
+        rest = text[pos:]
+        for match in re.finditer(r"<!DOCTYPE[^>]*>|<!--[\s\S]*?(?:-->|$)|</?[A-Za-z][^>]*>", rest, re.IGNORECASE):
+            token = match.group(0)
+            m_start = pos + match.start()
+            m_end = pos + match.end()
+            if token.startswith("<!--"):
+                self.paint(m_start, m_end - m_start, "#acbfe6")
+                if not token.endswith("-->"):
+                    self.setCurrentBlockState(10)
+                    return
+            elif token.lower().startswith("<!doctype"):
+                self.paint(m_start, m_end - m_start, "#b2a1df", True)
+            else:
+                self.paint(m_start, m_end - m_start, "#8edbcc")
+                tag_name = re.match(r"</?([A-Za-z0-9:-]+)", token)
+                if tag_name:
+                    self.paint(m_start, tag_name.end(), "#8edbcc", True)
+                for attr in re.finditer(r'([A-Za-z_:][\w:.-]*)\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+)', token):
+                    self.paint(m_start + attr.start(1), len(attr.group(1)), "#9fc4fa")
+                    self.paint(m_start + attr.start(2), len(attr.group(2)), "#e6be7a")
+                low_tag = tag_name.group(1).lower() if tag_name else ""
+                if low_tag == "style" and not token.startswith("</") and not token.endswith("/>"):
+                    close_inline = re.search(r"</style\s*>", text[m_end:], re.IGNORECASE)
+                    if close_inline:
+                        self._highlight_css_span(text, m_end, m_end + close_inline.start())
+                    else:
+                        self._highlight_css_span(text, m_end, len(text))
+                        self.setCurrentBlockState(11)
+                        return
+                elif low_tag == "script" and not token.startswith("</") and not token.endswith("/>"):
+                    if not re.search(r'\bsrc\s*=', token, re.IGNORECASE):
+                        close_inline = re.search(r"</script\s*>", text[m_end:], re.IGNORECASE)
+                        if close_inline:
+                            self._highlight_js_span(text, m_end, m_end + close_inline.start())
+                        else:
+                            self._highlight_js_span(text, m_end, len(text))
+                            self.setCurrentBlockState(12)
+                            return
+
+    def _highlight_css_span(self, text, start, end):
+        span = text[start:end]
+        for match in re.finditer(r"([A-Za-z-]+)\s*:", span):
+            self.paint(start + match.start(1), len(match.group(1)), "#9fc4fa")
+        for match in re.finditer(r"#[0-9A-Fa-f]{3,8}\b|\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|s|ms|deg)?\b", span):
+            self.paint(start + match.start(), len(match.group()), "#f1d3a1")
+        for match in re.finditer(r'"[^"]*"|\'[^\']*\'', span):
+            self.paint(start + match.start(), len(match.group()), "#e6be7a")
+        for match in re.finditer(r"/\*.*?\*/", span):
+            self.paint(start + match.start(), len(match.group()), "#acbfe6")
+
+    def _highlight_js_span(self, text, start, end):
+        span = text[start:end]
+        for match in self._JS_KEYWORDS_RE.finditer(span):
+            self.paint(start + match.start(), len(match.group()), "#b2a1df", True)
+        for match in re.finditer(r"\b\d+(?:\.\d+)?\b", span):
+            self.paint(start + match.start(), len(match.group()), "#f1d3a1")
+        for match in re.finditer(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`', span):
+            self.paint(start + match.start(), len(match.group()), "#e6be7a")
+        for match in re.finditer(r"//.*", span):
+            self.paint(start + match.start(), len(match.group()), "#acbfe6")
+
     def paint(self, start, length, color, bold=False):
         if self.theme == 'light':
             color = {'#e6be7a': '#875206', '#8edbcc': '#176c60', '#acbfe6': '#435c8c',
@@ -83,6 +217,19 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         style.setForeground(QColor(color))
         if bold:
             style.setFontWeight(QFont.Weight.Bold)
+        self.setFormat(start, length, style)
+
+    def paint_token(self, start, length, kind):
+        if length <= 0:
+            return
+        palette = CODE_TOKEN_COLORS['light' if self.theme == 'light' else 'dark']
+        color, bold, italic = palette.get(kind, palette['plain'])
+        style = QTextCharFormat()
+        style.setForeground(QColor(color))
+        if bold:
+            style.setFontWeight(QFont.Weight.Bold)
+        if italic:
+            style.setFontItalic(True)
         self.setFormat(start, length, style)
 
     def paint_spelling_error(self, start, length):
@@ -129,7 +276,7 @@ class MarkdownWindow(QMainWindow):
         self.toggle = QPushButton("Preview")
         self.toggle.setObjectName("toggle")
         self.toggle.setCheckable(True)
-        self.toggle.setToolTip("Switch between Markdown source and preview (Ctrl+E)")
+        self.toggle.setToolTip("Switch between source and preview (Ctrl+E)")
         self.toggle.toggled.connect(self.set_preview)
         toolbar.addWidget(self.toggle)
         self.shortcut("Ctrl+E", self.toggle.click)
@@ -295,14 +442,30 @@ class MarkdownWindow(QMainWindow):
         layout.addWidget(button)
         self.shortcut(shortcut, callback)
 
+    def is_html_document(self) -> bool:
+        return bool(self.path and self.path.suffix.lower() in HTML_EXTENSIONS)
+
+    def _sync_document_mode(self):
+        mode = 'html' if self.is_html_document() else 'markdown'
+        changed = (self.highlighter.mode != mode)
+        self.highlighter.mode = mode
+        self.editor.set_document_mode(mode)
+        self.editor.setAccessibleName("HTML source" if mode == 'html' else "Markdown source")
+        return changed
+
     def update_info(self, *_):
         modified = self.editor.document().isModified()
+        is_html = self.is_html_document()
         name = self.path.name if self.path else "Untitled.md"
+        doc_type = "HTML" if is_html else "Markdown"
         self.setWindowTitle(f"{'● ' if modified else ''}{name} — Markview")
-        self.filename.setText(f"{name}   /   {'Unsaved changes' if modified else 'Markdown'}")
+        self.filename.setText(f"{name}   /   {'Unsaved changes' if modified else doc_type}")
         self.filename.setToolTip(str(self.path) if self.path else "New document")
         cursor = self.editor.textCursor()
-        mode = ("ENHANCED PREVIEW" if self.enhanced else "PREVIEW") if self.toggle.isChecked() else "WRITE"
+        if self.toggle.isChecked():
+            mode = "HTML PREVIEW" if is_html else ("ENHANCED PREVIEW" if self.enhanced else "PREVIEW")
+        else:
+            mode = "WRITE"
         self.status.setText(
             f"{mode}   ·   {len(self.editor.toPlainText().split()):,} words"
             f"   ·   Ln {cursor.blockNumber() + 1}, Col {cursor.positionInBlock() + 1}"
@@ -310,15 +473,23 @@ class MarkdownWindow(QMainWindow):
         )
 
     def set_preview(self, enabled):
+        is_html = self.is_html_document()
         if enabled:
             self.editor.hide_completions()
             base = self.path.parent if self.path else Path.cwd()
             if self.enhanced:
-                self.preview.show_markdown(self.editor.toPlainText(),
-                                           self.path or base / 'Untitled.md', self.preview_scroll)
+                if is_html:
+                    self.preview.show_html(self.editor.toPlainText(),
+                                           self.path or base / 'Untitled.html', self.preview_scroll)
+                else:
+                    self.preview.show_markdown(self.editor.toPlainText(),
+                                               self.path or base / 'Untitled.md', self.preview_scroll)
             else:
                 self.preview.document().setBaseUrl(QUrl.fromLocalFile(base.as_posix().rstrip('/') + '/'))
-                self.preview.setMarkdown(self.editor.toPlainText())
+                if is_html:
+                    self.preview.setHtml(self.editor.toPlainText())
+                else:
+                    self.preview.setMarkdown(normalize_double_backtick_fences(self.editor.toPlainText()))
             self.pages.setCurrentWidget(self.preview)
             if not self.enhanced:
                 self.preview.verticalScrollBar().setValue(self.preview_scroll)
@@ -331,7 +502,7 @@ class MarkdownWindow(QMainWindow):
                 self.preview_scroll = self.preview.verticalScrollBar().value()
             self.pages.setCurrentWidget(self.editor)
             self.editor.setFocus()
-        self.toggle.setText("Edit Markdown" if enabled else "Preview")
+        self.toggle.setText(("Edit HTML" if is_html else "Edit Markdown") if enabled else "Preview")
         self.update_info()
 
     def confirm_discard(self):
@@ -351,6 +522,7 @@ class MarkdownWindow(QMainWindow):
             return
         self.editor.hide_completions()
         self.path, self.original_bytes, self.newline, self.bom = None, b"", "\n", False
+        self._sync_document_mode()
         self.editor.setPlainText("")
         self.editor.document().setModified(False)
         self.preview_scroll = 0
@@ -373,8 +545,10 @@ class MarkdownWindow(QMainWindow):
 
     def open_dialog(self):
         filename, _ = QFileDialog.getOpenFileName(
-            self, "Open Markdown", str(self._dialog_dir()),
-            "Markdown (*.md *.markdown *.mdown *.mkd);;Text files (*.txt);;All files (*)",
+            self, "Open Document", str(self._dialog_dir()),
+            "Markdown & HTML (*.md *.markdown *.mdown *.mkd *.html *.htm);;"
+            "Markdown (*.md *.markdown *.mdown *.mkd);;HTML (*.html *.htm);;"
+            "Text files (*.txt);;All files (*)",
         )
         if filename:
             self.load_file(filename)
@@ -391,6 +565,7 @@ class MarkdownWindow(QMainWindow):
             return False
         self.editor.hide_completions()
         self.path, self.original_bytes = path, data
+        self._sync_document_mode()
         self._remember_dir(path.parent)
         self.bom = data.startswith(codecs.BOM_UTF8)
         self.newline = "\r\n" if b"\r\n" in data else ("\r" if b"\r" in data else "\n")
@@ -403,9 +578,16 @@ class MarkdownWindow(QMainWindow):
     def save_file(self, save_as=False):
         target = self.path
         if target is None or save_as:
+            is_html = self.is_html_document()
+            default_name = "Untitled.html" if is_html else "Untitled.md"
+            filters = (
+                "HTML (*.html *.htm);;Markdown (*.md);;All files (*)"
+                if is_html else
+                "Markdown (*.md);;HTML (*.html *.htm);;All files (*)"
+            )
             filename, _ = QFileDialog.getSaveFileName(
-                self, "Save Markdown", str(target or (self._dialog_dir() / "Untitled.md")),
-                "Markdown (*.md);;All files (*)",
+                self, "Save Document", str(target or (self._dialog_dir() / default_name)),
+                filters,
             )
             if not filename:
                 return False
@@ -445,8 +627,11 @@ class MarkdownWindow(QMainWindow):
             QMessageBox.critical(self, "Cannot save file", output.errorString())
             return False
         self.path, self.original_bytes = target, data
+        mode_changed = self._sync_document_mode()
         self._remember_dir(target.parent)
         self.editor.document().setModified(False)
+        if mode_changed:
+            self.rehighlight_document()
         if self.toggle.isChecked():
             self.set_preview(True)
         self.update_info()
@@ -478,7 +663,6 @@ class MarkdownWindow(QMainWindow):
 
     def open_link(self, url):
         if self.enhanced and url.hasFragment():
-
             without_fragment = QUrl(url)
             without_fragment.setFragment("")
             if not url.path() or without_fragment == self.preview.base or (
@@ -491,7 +675,7 @@ class MarkdownWindow(QMainWindow):
             return
         base = self.preview.base if self.enhanced else self.preview.document().baseUrl()
         resolved = base.resolved(url)
-        if resolved.isLocalFile() and Path(resolved.toLocalFile()).suffix.lower() in {".md", ".markdown", ".mkd", ".mdown"}:
+        if resolved.isLocalFile() and Path(resolved.toLocalFile()).suffix.lower() in LINKABLE_EXTENSIONS:
             self.load_file(resolved.toLocalFile())
         elif resolved.scheme() in {"https", "http", "mailto"}:
             QDesktopServices.openUrl(resolved)
@@ -517,8 +701,13 @@ class MarkdownWindow(QMainWindow):
             rel = target.relative_to(base.resolve()).as_posix()
         except ValueError:
             rel = target.as_posix()
-        dest = f"<{rel}>" if " " in rel else rel
-        self.editor.insertPlainText(f"![{target.stem}]({dest})")
+        if self.is_html_document():
+            self.editor.insertPlainText(
+                f'<img src="{html.escape(rel, quote=True)}" alt="{html.escape(target.stem, quote=True)}">'
+            )
+        else:
+            dest = f"<{rel}>" if " " in rel else rel
+            self.editor.insertPlainText(f"![{target.stem}]({dest})")
         if self.toggle.isChecked():
             self.set_preview(True)
 
@@ -549,8 +738,8 @@ def configure_app(app):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Markview — native Markdown editor and preview")
-    parser.add_argument("file", nargs="?", help="Markdown file to open")
+    parser = argparse.ArgumentParser(description="Markview — native Markdown and HTML editor and preview")
+    parser.add_argument("file", nargs="?", help="Markdown or HTML file to open")
     parser.add_argument("--preview", action="store_true", help="Start in rendered preview mode")
     parser.add_argument("--basic", action="store_true", help="Use the lightweight Qt preview without enhanced syntax")
     args = parser.parse_args()

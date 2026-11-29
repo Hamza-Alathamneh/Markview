@@ -25,6 +25,7 @@ if [ "$(cd "$SCRIPT_DIR" && pwd -P)" != "$(cd "$APP_DIR" && pwd -P)" ]; then
   cp "$SCRIPT_DIR/markview_renderer.py" "$APP_DIR/markview_renderer.py"
   cp "$SCRIPT_DIR/markview_settings.py" "$APP_DIR/markview_settings.py"
   cp "$SCRIPT_DIR/markview_spell.py" "$APP_DIR/markview_spell.py"
+  cp "$SCRIPT_DIR/markview_syntax.py" "$APP_DIR/markview_syntax.py"
   cp "$SCRIPT_DIR/markview_theme.py" "$APP_DIR/markview_theme.py"
   cp "$SCRIPT_DIR/markview-files/render.cjs" "$APP_DIR/markview-files/render.cjs"
   cp "$SCRIPT_DIR/markview-files/en_words.txt.gz" "$APP_DIR/markview-files/en_words.txt.gz"

@@ -43,6 +43,58 @@ function normalizeImageMarkdownLine(line) {
   return parts.join('');
 }
 
+const DOUBLE_FENCE_OPEN_RE = /^(\s*)``([ \t]*[A-Za-z0-9_+#.-]*(?:[ \t]+\{[^`\n]*\})?)[ \t]*$/;
+const DOUBLE_FENCE_CLOSE_RE = /^(\s*)``[ \t]*$/;
+
+function preprocessDoubleBacktickFences(markdown) {
+  const lines = markdown.split('\n');
+  let outerChar = '';
+  let outerLen = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const outerMatch = line.match(/^\s*(`{3,}|~{3,})/);
+    if (outerMatch) {
+      const marker = outerMatch[1];
+      if (!outerChar) {
+        if (marker[0] === '`' && line.slice(outerMatch[0].length).includes('`')) {
+          continue;
+        }
+        outerChar = marker[0];
+        outerLen = marker.length;
+      } else if (marker[0] === outerChar && marker.length >= outerLen && line.trim().length === marker.length) {
+        outerChar = '';
+        outerLen = 0;
+      }
+      continue;
+    }
+    if (outerChar) continue;
+
+    const openMatch = line.match(DOUBLE_FENCE_OPEN_RE);
+    if (!openMatch) continue;
+
+    let closeIdx = -1;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (DOUBLE_FENCE_CLOSE_RE.test(lines[j])) {
+        closeIdx = j;
+        break;
+      }
+    }
+    if (closeIdx !== -1) {
+      const body = lines.slice(i + 1, closeIdx).join('\n');
+      let ticks = '```';
+      while (body.includes(ticks)) ticks += '`';
+      const indent = openMatch[1];
+      const info = openMatch[2];
+      const closeIndent = lines[closeIdx].match(DOUBLE_FENCE_CLOSE_RE)[1];
+      lines[i] = `${indent}${ticks}${info}`;
+      lines[closeIdx] = `${closeIndent}${ticks}`;
+      i = closeIdx;
+    }
+  }
+  return lines.join('\n');
+}
+
 function preprocessImageLinks(markdown) {
   const lines = markdown.split('\n');
   let fenceChar = '';
@@ -142,7 +194,9 @@ async function render(request) {
     mermaidConfig: { startOnLoad: false, securityLevel: 'strict', theme: light ? 'default' : 'dark' },
   }});
   const engine = notebook.getNoteMarkdownEngine(path.basename(filename));
-  const source = request.markdown ? preprocessImageLinks(request.markdown) : '\n';
+  const source = request.markdown
+    ? preprocessImageLinks(preprocessDoubleBacktickFences(request.markdown))
+    : '\n';
   // Crossnote treats an empty string as a request to read the file from disk.
   const result = await engine.parseMD(source, {
     useRelativeFilePath: false, hideFrontMatter: true, isForPreview: false,

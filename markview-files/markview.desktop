@@ -2,11 +2,11 @@
 Version=1.0
 Type=Application
 Name=Markview
-Comment=Native Markdown editor and preview
+Comment=Native Markdown and HTML editor and preview
 Exec=markview %f
 TryExec=markview
 Icon=markview
 Terminal=false
 Categories=Utility;TextEditor;
-MimeType=text/markdown;text/x-markdown;
+MimeType=text/markdown;text/x-markdown;text/html;application/xhtml+xml;
 StartupNotify=true

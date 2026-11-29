@@ -47,7 +47,7 @@ if (-not $PythonExe) {
 New-Item -ItemType Directory -Force -Path $FilesDir, $BinDir | Out-Null
 
 if ((Resolve-Path $ScriptDir).Path -ne (Resolve-Path $InstallDir).Path) {
-    foreach ($name in @("markview_app.py", "markview_complete.py", "markview_preview.py", "markview_renderer.py", "markview_settings.py", "markview_spell.py", "markview_theme.py")) {
+    foreach ($name in @("markview_app.py", "markview_complete.py", "markview_preview.py", "markview_renderer.py", "markview_settings.py", "markview_spell.py", "markview_syntax.py", "markview_theme.py")) {
         Copy-Item -Force (Join-Path $ScriptDir $name) (Join-Path $InstallDir $name)
     }
     Copy-Item -Force (Join-Path $ScriptDir "markview-files\render.cjs") (Join-Path $FilesDir "render.cjs")

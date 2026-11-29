@@ -15,4 +15,4 @@ dependencies = ["PySide6>=6.11.2"]
 markview = "markview_app:main"
 
 [tool.setuptools]
-py-modules = ["markview_app", "markview_complete", "markview_preview", "markview_renderer", "markview_settings", "markview_spell", "markview_theme"]
+py-modules = ["markview_app", "markview_complete", "markview_preview", "markview_renderer", "markview_settings", "markview_spell", "markview_syntax", "markview_theme"]

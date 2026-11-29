@@ -11,13 +11,48 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate, QStyle, QVBoxLayout,
 )
 
+from markview_syntax import is_fence_close, parse_fence_open
 from markview_theme import THEMES
 
 IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.bmp', '.ico', '.avif'}
+HTML_EXTENSIONS = {'.html', '.htm'}
 DOC_EXTENSIONS = {'.md', '.markdown', '.mdown', '.mkd', '.txt'}
 WORD_RE = re.compile(r'[A-Za-z0-9_\u00C0-\u024F\u0600-\u06FF][A-Za-z0-9_\-\u00C0-\u024F\u0600-\u06FF]*')
 HEADING_RE = re.compile(r'^(#{1,6})\s+(.+?)\s*#*$', re.MULTILINE)
-FENCE_RE = re.compile(r'^\s*(`{3,}|~{3,})\s*([A-Za-z0-9_+.-]*)')
+FENCE_RE = re.compile(r'^\s*(`{2,}|~{3,})\s*([A-Za-z0-9_+#.-]*)')
+
+HTML_TAGS = [
+    ('div', '<div></div>', 'Container block', 5),
+    ('span', '<span></span>', 'Inline container', 6),
+    ('p', '<p></p>', 'Paragraph', 3),
+    ('a', '<a href=""></a>', 'Hyperlink', 9),
+    ('img', '<img src="" alt="">', 'Image', 10),
+    ('button', '<button type="button"></button>', 'Interactive button', 22),
+    ('input', '<input type="text">', 'Form input', 13),
+    ('form', '<form>\n    \n</form>', 'Form', 11),
+    ('label', '<label></label>', 'Form label', 7),
+    ('select', '<select>\n    <option></option>\n</select>', 'Dropdown select', 21),
+    ('textarea', '<textarea></textarea>', 'Multi-line input', 10),
+    ('section', '<section>\n    \n</section>', 'Section', 14),
+    ('header', '<header></header>', 'Header', 8),
+    ('main', '<main></main>', 'Main content', 6),
+    ('footer', '<footer></footer>', 'Footer', 8),
+    ('nav', '<nav></nav>', 'Navigation', 5),
+    ('h1', '<h1></h1>', 'Heading 1', 4),
+    ('h2', '<h2></h2>', 'Heading 2', 4),
+    ('h3', '<h3></h3>', 'Heading 3', 4),
+    ('ul', '<ul>\n    <li></li>\n</ul>', 'Unordered list', 13),
+    ('ol', '<ol>\n    <li></li>\n</ol>', 'Ordered list', 13),
+    ('li', '<li></li>', 'List item', 4),
+    ('table', '<table>\n    <tr><th></th></tr>\n</table>', 'Table', 20),
+    ('details', '<details>\n    <summary></summary>\n    \n</details>', 'Collapsible section', 23),
+    ('summary', '<summary></summary>', 'Details heading', 9),
+    ('style', '<style>\n    \n</style>', 'Embedded CSS', 12),
+    ('script', '<script>\n    \n</script>', 'Embedded JavaScript', 13),
+    ('link', '<link rel="stylesheet" href="">', 'External stylesheet', 29),
+    ('canvas', '<canvas></canvas>', 'Drawing canvas', 8),
+    ('svg', '<svg></svg>', 'Vector graphic', 5),
+]
 
 FENCE_LANGUAGES = [
     ('python', 'Python code block'),
@@ -137,8 +172,14 @@ LATEX_ITEMS = [
 
 CODE_KEYWORDS = {
     'python': ['def', 'class', 'return', 'import', 'from', 'async', 'await', 'yield', 'lambda', 'try', 'except', 'finally', 'with', 'raise', 'elif', 'match', 'case', 'None', 'True', 'False'],
+    'py': ['def', 'class', 'return', 'import', 'from', 'async', 'await', 'yield', 'lambda', 'try', 'except', 'finally', 'with', 'raise', 'elif', 'match', 'case', 'None', 'True', 'False'],
+    'c': ['int', 'char', 'float', 'double', 'void', 'struct', 'typedef', 'enum', 'union', 'const', 'static', 'extern', 'unsigned', 'signed', 'long', 'short', 'return', 'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'break', 'continue', 'sizeof', 'NULL', 'printf', 'malloc', 'free'],
+    'cpp': ['int', 'char', 'double', 'void', 'bool', 'auto', 'class', 'struct', 'namespace', 'template', 'typename', 'const', 'constexpr', 'static', 'virtual', 'override', 'public', 'private', 'protected', 'return', 'if', 'else', 'for', 'while', 'try', 'catch', 'throw', 'new', 'delete', 'nullptr', 'std', 'vector', 'string'],
+    'c++': ['int', 'char', 'double', 'void', 'bool', 'auto', 'class', 'struct', 'namespace', 'template', 'typename', 'const', 'constexpr', 'static', 'virtual', 'override', 'public', 'private', 'protected', 'return', 'if', 'else', 'for', 'while', 'try', 'catch', 'throw', 'new', 'delete', 'nullptr', 'std', 'vector', 'string'],
     'javascript': ['function', 'const', 'let', 'return', 'import', 'export', 'default', 'async', 'await', 'class', 'extends', 'try', 'catch', 'finally', 'throw', 'new', 'typeof', 'null', 'undefined'],
+    'js': ['function', 'const', 'let', 'return', 'import', 'export', 'default', 'async', 'await', 'class', 'extends', 'try', 'catch', 'finally', 'throw', 'new', 'typeof', 'null', 'undefined'],
     'typescript': ['function', 'const', 'let', 'interface', 'type', 'enum', 'return', 'import', 'export', 'async', 'await', 'class', 'implements', 'extends', 'readonly', 'private', 'public'],
+    'ts': ['function', 'const', 'let', 'interface', 'type', 'enum', 'return', 'import', 'export', 'async', 'await', 'class', 'implements', 'extends', 'readonly', 'private', 'public'],
     'bash': ['if', 'then', 'elif', 'else', 'fi', 'for', 'in', 'do', 'done', 'while', 'case', 'esac', 'function', 'local', 'export', 'echo', 'return'],
     'sh': ['if', 'then', 'elif', 'else', 'fi', 'for', 'in', 'do', 'done', 'while', 'case', 'esac', 'export', 'echo', 'return'],
     'sql': ['SELECT', 'FROM', 'WHERE', 'JOIN', 'LEFT JOIN', 'INNER JOIN', 'GROUP BY', 'ORDER BY', 'HAVING', 'INSERT INTO', 'UPDATE', 'DELETE FROM', 'CREATE TABLE', 'VALUES'],
@@ -185,6 +226,7 @@ BADGE_COLORS = {
         'CODE': ('#293c4d', '#9dd1f5'),
         'REF': ('#363e52', '#b8c8ee'),
         'SNIP': ('#2a4440', '#8edbcc'),
+        'TAG': ('#3a3159', '#c9baf5'),
         'DICT': ('#283b4a', '#a8cbe8'),
         'WORD': ('#2d3746', '#b8c4d4'),
     },
@@ -201,6 +243,7 @@ BADGE_COLORS = {
         'CODE': ('#dff0fa', '#165a85'),
         'REF': ('#e6ebf5', '#3c527d'),
         'SNIP': ('#d9efea', '#176c60'),
+        'TAG': ('#ece5fa', '#5c3c9c'),
         'DICT': ('#e0edf7', '#1c5a8a'),
         'WORD': ('#e7ecf2', '#445368'),
     },
@@ -284,18 +327,17 @@ def _fence_context(text: str, cursor_pos: int):
         # Do not toggle fence on the active line itself
         if idx == len(lines) - 1 and not line.endswith('\n'):
             break
-        match = FENCE_RE.match(line)
-        if match:
-            marker, lang = match.group(1), match.group(2).lower()
-            if not in_fence:
+        raw_line = line.rstrip('\r\n')
+        if not in_fence:
+            opened = parse_fence_open(raw_line)
+            if opened is not None:
                 in_fence = True
-                fence_char = marker[0]
-                fence_len = len(marker)
-                fence_lang = lang
+                fence_char, fence_len, raw_lang, _, _ = opened
+                fence_lang = raw_lang.lower()
                 fence_body_start = offset + len(line)
-            elif marker[0] == fence_char and len(marker) >= fence_len and not lang:
-                in_fence = False
-                fence_lang = ''
+        elif is_fence_close(raw_line, fence_char, fence_len):
+            in_fence = False
+            fence_lang = ''
         offset += len(line)
     return in_fence, fence_lang, fence_body_start
 
@@ -313,7 +355,7 @@ def _inside_math(text: str, cursor_pos: int) -> bool:
 
 
 class CompletionEngine:
-    """Produces ranked, context-aware completion candidates for Markdown."""
+    """Produces ranked, context-aware completion candidates for Markdown and HTML."""
 
     def __init__(self, spell=None):
         self.spell = spell
@@ -321,6 +363,7 @@ class CompletionEngine:
         self.markdown_suggestions = True
         self.word_suggestions = True
         self.spelling_mode = 'dropdown'  # 'dropdown' | 'right_click' | 'off'
+        self.document_mode = 'markdown'  # 'markdown' | 'html'
 
     def configure(self, suggestions_enabled: bool = True, markdown_suggestions: bool = True,
                   word_suggestions: bool = True, spelling_mode: str = 'dropdown'):
@@ -331,6 +374,8 @@ class CompletionEngine:
 
     def quick_fix(self, text: str, cursor_pos: int) -> tuple[int, int, list[CompletionItem]]:
         """Return JetBrains Alt+Enter spelling fixes for a misspelled word at cursor_pos."""
+        if self.document_mode == 'html':
+            return cursor_pos, cursor_pos, []
         if self.spell is None or not self.spell.enabled or self.spelling_mode == 'off':
             return cursor_pos, cursor_pos, []
         in_fence, _, _ = _fence_context(text, cursor_pos)
@@ -357,6 +402,8 @@ class CompletionEngine:
 
     def suggest(self, text: str, cursor_pos: int, base_dir: Path | None = None,
                 explicit: bool = False) -> tuple[int, int, list[CompletionItem]]:
+        if self.document_mode == 'html':
+            return self._suggest_html(text, cursor_pos, base_dir, explicit)
         md_allowed = self.suggestions_enabled and self.markdown_suggestions
         words_allowed = self.suggestions_enabled and self.word_suggestions
         spell_dropdown = (
@@ -369,9 +416,9 @@ class CompletionEngine:
         line_before = text[line_start:cursor_pos]
         in_fence, fence_lang, fence_body_start = _fence_context(text, cursor_pos)
 
-        # 1. Opening fence language line (e.g. ```py)
+        # 1. Opening fence language line (e.g. ```py or ``py)
         if not in_fence:
-            fence_match = re.match(r'^(\s*(?:`{3,}|~{3,}))([A-Za-z0-9_+.-]*)$', line_before)
+            fence_match = re.match(r'^(\s*(?:`{2,}|~{3,})\s*)([A-Za-z0-9_+#.-]*)$', line_before)
             if fence_match:
                 if not md_allowed:
                     return cursor_pos, cursor_pos, []
@@ -466,6 +513,60 @@ class CompletionEngine:
             text, start, cursor_pos, prefix, line_before, explicit,
             include_words=words_allowed, include_spelling=spell_dropdown, include_snippets=md_allowed,
         )
+
+    def _suggest_html(self, text: str, cursor_pos: int, base_dir: Path | None = None,
+                      explicit: bool = False) -> tuple[int, int, list[CompletionItem]]:
+        if not self.suggestions_enabled:
+            return cursor_pos, cursor_pos, []
+        line_start = text.rfind('\n', 0, cursor_pos) + 1
+        line_before = text[line_start:cursor_pos]
+
+        # 1. File path completion inside src="..." or href="..."
+        attr_match = re.search(r'(src|href)\s*=\s*["\']([^"\'\n]*)$', line_before, re.IGNORECASE)
+        if attr_match:
+            attr_name = attr_match.group(1).lower()
+            typed = attr_match.group(2)
+            start = cursor_pos - len(typed)
+            is_img = attr_name == 'src' and bool(re.search(r'<img\b[^>]*$', line_before, re.IGNORECASE))
+            items = self._path_completions(typed, base_dir, images_only=is_img, include_anchors=False, text=text)
+            for item in items:
+                if item.insert_text.startswith('<') and item.insert_text.endswith('>'):
+                    item.insert_text = item.insert_text[1:-1]
+            return start, cursor_pos, items
+
+        # 2. HTML tag completion after "<"
+        tag_match = re.search(r'<([A-Za-z][A-Za-z0-9]*)$', line_before)
+        if tag_match or (explicit and line_before.endswith('<')):
+            prefix = tag_match.group(1) if tag_match else ''
+            start = cursor_pos - len(prefix) - 1
+            items = []
+            for tag, snippet, detail, offset in HTML_TAGS:
+                score = fuzzy_score(prefix, tag)
+                if score is not None:
+                    items.append(CompletionItem(f'<{tag}>', snippet, 'TAG', detail, cursor_offset=offset, score=score))
+            items.sort(key=lambda item: (-item.score, item.label))
+            return start, cursor_pos, items[:14]
+
+        # 3. Document identifier completion (no English spell-fix noise in HTML/CSS/JS)
+        if not self.word_suggestions:
+            return cursor_pos, cursor_pos, []
+        word_match = re.search(r'([A-Za-z_$][A-Za-z0-9_$-]*)$', line_before)
+        prefix = word_match.group(1) if word_match else ''
+        start = cursor_pos - len(prefix)
+        if not explicit and len(prefix) < 2:
+            return start, cursor_pos, []
+        masked = text[:start] + ' ' + text[cursor_pos:]
+        counts = Counter(m.group(0) for m in re.finditer(r'\b[A-Za-z_$][A-Za-z0-9_$-]{1,}\b', masked))
+        items = []
+        for token, count in counts.items():
+            if token == prefix:
+                continue
+            score = fuzzy_score(prefix, token)
+            if score is not None:
+                detail = f'{count}x in doc' if count > 1 else 'in doc'
+                items.append(CompletionItem(token, token, 'CODE', detail, score=score + min(count * 2.5, 18.0)))
+        items.sort(key=lambda item: (-item.score, item.label.lower()))
+        return start, cursor_pos, items[:14]
 
     def _fence_languages(self, text: str, prefix: str) -> list[CompletionItem]:
         used = Counter(m.group(2).lower() for m in FENCE_RE.finditer(text) if m.group(2))
@@ -566,6 +667,12 @@ class CompletionEngine:
                         kind, tag, boost = 'IMG', 'GIF', 30.0 if images_only else 8.0
                     elif ext in IMAGE_EXTENSIONS:
                         kind, tag, boost = 'IMG', 'image', 28.0 if images_only else 6.0
+                    elif ext in HTML_EXTENSIONS:
+                        kind, tag, boost = 'FILE', 'HTML', 20.0
+                    elif ext == '.css':
+                        kind, tag, boost = 'FILE', 'CSS', 14.0
+                    elif ext in {'.js', '.mjs'}:
+                        kind, tag, boost = 'FILE', 'JS', 14.0
                     elif ext in DOC_EXTENSIONS:
                         kind, tag, boost = 'FILE', 'Markdown', 20.0
                     else:
@@ -645,9 +752,8 @@ class CompletionEngine:
                 items.append(CompletionItem(label, insert, 'DIAG', detail, cursor_offset=offset, score=score + 15.0))
 
         # Extract node / participant identifiers already written inside this diagram block
-        block_end = text.find('\n```', cursor_pos)
-        if block_end == -1:
-            block_end = len(text)
+        close_match = re.search(r'\n[ \t]*(?:`{2,}|~{3,})[ \t]*(?:\n|$)', text[cursor_pos:])
+        block_end = (cursor_pos + close_match.start()) if close_match else len(text)
         block_text = text[fence_body_start:start] + ' ' + text[cursor_pos:block_end]
         for ident, count in Counter(re.findall(r'\b[A-Za-z_][A-Za-z0-9_]*\b', block_text)).items():
             if ident.lower() in seen or len(ident) < 1:
@@ -668,9 +774,8 @@ class CompletionEngine:
         if not explicit and len(prefix) < 2:
             return start, cursor_pos, []
 
-        block_end = text.find('\n```', cursor_pos)
-        if block_end == -1:
-            block_end = len(text)
+        close_match = re.search(r'\n[ \t]*(?:`{2,}|~{3,})[ \t]*(?:\n|$)', text[cursor_pos:])
+        block_end = (cursor_pos + close_match.start()) if close_match else len(text)
         block_text = text[fence_body_start:start] + ' ' + text[cursor_pos:block_end]
         counts = Counter(re.findall(r'\b[A-Za-z_][A-Za-z0-9_]{1,}\b', block_text))
         items = []
@@ -968,11 +1073,18 @@ class MarkdownEditor(QPlainTextEdit):
         super().__init__(parent)
         self.spell = None
         self.rehighlight_callback = None
+        self.document_mode = 'markdown'
         self.engine = CompletionEngine()
         self.popup = CompletionPopup(self)
         self.base_dir_provider = lambda: Path.cwd()
         self._replace_range = (0, 0)
         self._last_autocorrect: tuple[int, str, str] | None = None
+
+    def set_document_mode(self, mode: str):
+        self.document_mode = 'html' if mode == 'html' else 'markdown'
+        self.engine.document_mode = self.document_mode
+        self._last_autocorrect = None
+        self.popup.hide()
 
     def set_spell_checker(self, spell, rehighlight_callback=None):
         self.spell = spell
@@ -1011,10 +1123,12 @@ class MarkdownEditor(QPlainTextEdit):
         self._show_popup_items(start, end, items)
 
     def trigger_quick_fix(self) -> bool:
+        if self.document_mode == 'html':
+            return False
         cursor = self.textCursor()
         if cursor.hasSelection():
             return False
-        if cursor.block().userState() in (1, 2, 3):
+        if cursor.block().userState() > 0:
             return False
         start, end, items = self.engine.quick_fix(self.toPlainText(), cursor.position())
         if not items:
@@ -1091,27 +1205,27 @@ class MarkdownEditor(QPlainTextEdit):
         return True
 
     def _try_autocorrect(self, boundary_char: str):
-        if self.spell is None or not self.spell.auto_correct_enabled:
+        if self.document_mode == 'html' or self.spell is None or not self.spell.auto_correct_enabled:
             return
         cursor = self.textCursor()
         if cursor.hasSelection():
             return
         if boundary_char in ('\r', '\n'):
             block = cursor.block().previous()
-            if not block.isValid() or block.userState() in (1, 2, 3):
+            if not block.isValid() or block.userState() > 0:
                 return
             line = block.text()
             col = len(line)
         else:
             block = cursor.block()
-            if not block.isValid() or block.userState() in (1, 2, 3):
+            if not block.isValid() or block.userState() > 0:
                 return
             line = block.text()
             col = cursor.positionInBlock() - len(boundary_char)
         if col <= 0:
             return
         stripped = line.lstrip()
-        if stripped.startswith(('```', '~~~', '$$', '---')):
+        if stripped.startswith(('``', '~~~', '$$', '---')):
             return
         hit = self.spell.word_at_position(line, col)
         if hit is None:
@@ -1138,10 +1252,10 @@ class MarkdownEditor(QPlainTextEdit):
         self._last_autocorrect = (abs_start, word, replacement)
 
     def _misspelled_word_at(self, cursor: QTextCursor):
-        if self.spell is None or not self.spell.enabled:
+        if self.document_mode == 'html' or self.spell is None or not self.spell.enabled:
             return None
         block = cursor.block()
-        if not block.isValid() or block.userState() in (1, 2, 3):
+        if not block.isValid() or block.userState() > 0:
             return None
         line = block.text()
         hit = self.spell.word_at_position(line, cursor.positionInBlock())
