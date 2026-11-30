@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import sys
 
-from PySide6.QtCore import QIODevice, QSaveFile, Qt, QUrl
+from PySide6.QtCore import QIODevice, QSaveFile, QTimer, Qt, QUrl
 from PySide6.QtGui import (
     QAction, QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QKeySequence,
     QSyntaxHighlighter, QTextCharFormat, QTextDocument,
@@ -46,6 +46,22 @@ class MarkdownHighlighter(QSyntaxHighlighter):
     def __init__(self, document, spell=None):
         super().__init__(document)
         self.spell = spell
+        self._token_formats = {}
+        self._build_token_formats()
+
+    def _build_token_formats(self):
+        self._token_formats = {}
+        for theme_key, palette in CODE_TOKEN_COLORS.items():
+            theme_map = {}
+            for kind, (color, bold, italic) in palette.items():
+                fmt = QTextCharFormat()
+                fmt.setForeground(QColor(color))
+                if bold:
+                    fmt.setFontWeight(QFont.Weight.Bold)
+                if italic:
+                    fmt.setFontItalic(True)
+                theme_map[kind] = fmt
+            self._token_formats[theme_key] = theme_map
 
     def highlightBlock(self, text):
         if self.mode == 'html':
@@ -222,15 +238,8 @@ class MarkdownHighlighter(QSyntaxHighlighter):
     def paint_token(self, start, length, kind):
         if length <= 0:
             return
-        palette = CODE_TOKEN_COLORS['light' if self.theme == 'light' else 'dark']
-        color, bold, italic = palette.get(kind, palette['plain'])
-        style = QTextCharFormat()
-        style.setForeground(QColor(color))
-        if bold:
-            style.setFontWeight(QFont.Weight.Bold)
-        if italic:
-            style.setFontItalic(True)
-        self.setFormat(start, length, style)
+        theme_map = self._token_formats['light' if self.theme == 'light' else 'dark']
+        self.setFormat(start, length, theme_map.get(kind, theme_map['plain']))
 
     def paint_spelling_error(self, start, length):
         fmt = QTextCharFormat(self.format(start))
@@ -241,6 +250,10 @@ class MarkdownHighlighter(QSyntaxHighlighter):
 
 
 class MarkdownWindow(QMainWindow):
+    ZOOM_MIN = 0.5
+    ZOOM_MAX = 3.0
+    ZOOM_STEP = 0.1
+
     def __init__(self, enhanced=True, settings=None):
         super().__init__()
         self.enhanced = enhanced
@@ -254,6 +267,12 @@ class MarkdownWindow(QMainWindow):
         self.newline = "\n"
         self.bom = False
         self.preview_scroll = 0
+        self.zoom_factor = 1.0
+        self._preview_status = ""
+        self._show_reset_zoom = False
+        self._zoom_notice_timer = QTimer(self)
+        self._zoom_notice_timer.setSingleShot(True)
+        self._zoom_notice_timer.timeout.connect(self._clear_reset_zoom_notice)
         self.resize(1000, 760)
         self.setMinimumSize(600, 420)
         self.setAcceptDrops(True)
@@ -313,8 +332,18 @@ class MarkdownWindow(QMainWindow):
         layout.addWidget(self.search_row)
         self.shortcut("Ctrl+F", self.show_search)
         self.shortcut("Escape", self.handle_escape)
+        self._add_shortcuts(
+            [QKeySequence.StandardKey.ZoomIn, QKeySequence("Ctrl+="), QKeySequence("Ctrl++"), QKeySequence("Ctrl+Shift+=")],
+            self.zoom_in,
+        )
+        self._add_shortcuts(
+            [QKeySequence.StandardKey.ZoomOut, QKeySequence("Ctrl+-"), QKeySequence("Ctrl+_")],
+            self.zoom_out,
+        )
+        self._add_shortcuts([QKeySequence("Ctrl+0")], self.reset_zoom)
 
         self.editor = MarkdownEditor()
+        self.editor.zoomRequested.connect(self._on_wheel_zoom)
         self.editor.base_dir_provider = lambda: self.path.parent if self.path else Path.cwd()
         self.editor.setAcceptDrops(False)
         self.editor.setAccessibleName("Markdown source")
@@ -330,6 +359,7 @@ class MarkdownWindow(QMainWindow):
         if enhanced:
             from markview_preview import EnhancedPreview
             self.preview = EnhancedPreview()
+            self.preview.zoomRequested.connect(self._on_wheel_zoom)
         else:
             self.preview = QTextBrowser()
             self.preview.setOpenLinks(False)
@@ -345,7 +375,7 @@ class MarkdownWindow(QMainWindow):
         self.status = QLabel()
         self.status.setObjectName("status")
         if enhanced:
-            self.preview.renderStatus.connect(self.status.setText)
+            self.preview.renderStatus.connect(self._on_render_status)
         layout.addWidget(self.status)
         self.setCentralWidget(root)
         self.editor.textChanged.connect(self.update_info)
@@ -368,15 +398,64 @@ class MarkdownWindow(QMainWindow):
 
     def _apply_fonts(self):
         editor_font = resolve_editor_font(self.prefs)
+        editor_font.setPointSizeF(max(6.0, round(self.prefs.editor_font_size * self.zoom_factor, 2)))
         self.editor.setFont(editor_font)
         self.editor.document().setDefaultFont(editor_font)
         self.editor.setTabStopDistance(self.editor.fontMetrics().horizontalAdvance(" ") * 4)
         if self.enhanced:
             self.preview.set_font(self.prefs.preview_font_family, self.prefs.preview_font_size)
+            self.preview.set_zoom(self.zoom_factor)
         else:
             preview_font = resolve_preview_font(self.prefs)
+            preview_font.setPointSizeF(max(6.0, round(self.prefs.preview_font_size * self.zoom_factor, 2)))
             self.preview.setFont(preview_font)
             self.preview.document().setDefaultFont(preview_font)
+
+    def _zoom_tag(self) -> str:
+        pct = round(self.zoom_factor * 100)
+        if pct != 100 or self._show_reset_zoom:
+            return f"   ·   Zoom {pct}%"
+        return ""
+
+    def _clear_reset_zoom_notice(self):
+        self._show_reset_zoom = False
+        self._refresh_status_text()
+
+    def _on_render_status(self, text: str):
+        self._preview_status = text
+        if self.toggle.isChecked():
+            self.status.setText(f"{text}{self._zoom_tag()}")
+
+    def _refresh_status_text(self):
+        if self.toggle.isChecked() and self.enhanced and self._preview_status:
+            self.status.setText(f"{self._preview_status}{self._zoom_tag()}")
+        else:
+            self.update_info()
+
+    def set_zoom(self, factor: float, flash_reset: bool = False):
+        clamped = max(self.ZOOM_MIN, min(self.ZOOM_MAX, round(float(factor), 1)))
+        self.zoom_factor = clamped
+        self._zoom_notice_timer.stop()
+        self._show_reset_zoom = flash_reset and clamped == 1.0
+        if self._show_reset_zoom:
+            self._zoom_notice_timer.start(1400)
+        self._apply_fonts()
+        self._refresh_status_text()
+
+    def zoom_in(self):
+        self.set_zoom(self.zoom_factor + self.ZOOM_STEP, False)
+
+    def zoom_out(self):
+        self.set_zoom(self.zoom_factor - self.ZOOM_STEP, False)
+
+    def reset_zoom(self):
+        self.set_zoom(1.0, True)
+
+    def _on_wheel_zoom(self, step: int):
+        if step > 0:
+            self.zoom_in()
+        elif step < 0:
+            self.zoom_out()
 
     def apply_preferences(self, refresh_preview=True):
         self._apply_fonts()
@@ -435,6 +514,13 @@ class MarkdownWindow(QMainWindow):
         action.triggered.connect(lambda checked=False: callback())
         self.addAction(action)
 
+    def _add_shortcuts(self, sequences, callback):
+        action = QAction(self)
+        action.setShortcuts(sequences)
+        action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        action.triggered.connect(lambda checked=False: callback())
+        self.addAction(action)
+
     def add_button(self, layout, label, shortcut, callback):
         button = QPushButton(label)
         button.setToolTip(f"{label} ({shortcut})")
@@ -469,7 +555,7 @@ class MarkdownWindow(QMainWindow):
         self.status.setText(
             f"{mode}   ·   {len(self.editor.toPlainText().split()):,} words"
             f"   ·   Ln {cursor.blockNumber() + 1}, Col {cursor.positionInBlock() + 1}"
-            "   ·   UTF-8   ·   Ctrl+E: switch view   ·   Ctrl+Space: complete"
+            f"   ·   UTF-8{self._zoom_tag()}   ·   Ctrl+E: switch view   ·   Ctrl+Space: complete"
         )
 
     def set_preview(self, enabled):
@@ -495,6 +581,7 @@ class MarkdownWindow(QMainWindow):
                 self.preview.verticalScrollBar().setValue(self.preview_scroll)
             self.preview.setFocus()
         else:
+            self._preview_status = ""
             if self.enhanced:
                 self.preview_scroll = self.preview.capture_scroll()
                 self.preview.cancel()
@@ -503,7 +590,8 @@ class MarkdownWindow(QMainWindow):
             self.pages.setCurrentWidget(self.editor)
             self.editor.setFocus()
         self.toggle.setText(("Edit HTML" if is_html else "Edit Markdown") if enabled else "Preview")
-        self.update_info()
+        if not (enabled and self.enhanced and self._preview_status):
+            self.update_info()
 
     def confirm_discard(self):
         if not self.editor.document().isModified():
@@ -522,6 +610,8 @@ class MarkdownWindow(QMainWindow):
             return
         self.editor.hide_completions()
         self.path, self.original_bytes, self.newline, self.bom = None, b"", "\n", False
+        if self.enhanced:
+            self.preview.invalidate_cache()
         self._sync_document_mode()
         self.editor.setPlainText("")
         self.editor.document().setModified(False)
@@ -565,6 +655,8 @@ class MarkdownWindow(QMainWindow):
             return False
         self.editor.hide_completions()
         self.path, self.original_bytes = path, data
+        if self.enhanced:
+            self.preview.invalidate_cache()
         self._sync_document_mode()
         self._remember_dir(path.parent)
         self.bom = data.startswith(codecs.BOM_UTF8)
@@ -754,6 +846,9 @@ def main():
     window = MarkdownWindow(enhanced=not args.basic)
     if args.file:
         window.load_file(args.file)
+    if not args.basic and not args.preview:
+        doc_dir = window.path.parent if window.path else Path.cwd()
+        window.preview.prewarm(doc_dir, window.theme)
     window.toggle.setChecked(args.preview)
     window.show()
     return app.exec()

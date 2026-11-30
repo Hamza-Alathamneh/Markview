@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const readline = require('node:readline');
 const { fileURLToPath, pathToFileURL } = require('node:url');
 const { randomBytes } = require('node:crypto');
 const { Notebook, setBuildDirectory, defaultConfig, loadHTML } = require('./vendor/crossnote/engine.cjs');
@@ -175,11 +176,12 @@ function resolveMediaSrc(src, docDir, docBaseUrl) {
   return toFileHref(path.resolve(docDir, rawPath), suffix);
 }
 
-async function render(request) {
-  const filename = path.resolve(request.filename);
-  const docDir = path.dirname(filename);
-  const docBaseUrl = pathToFileURL(docDir + path.sep).href;
-  const light = request.theme === 'light';
+const notebookCache = new Map();
+
+async function getNotebook(docDir, light) {
+  const key = `${docDir}\0${light ? 'L' : 'D'}`;
+  const cached = notebookCache.get(key);
+  if (cached) return cached;
   const notebook = new Notebook();
   // Keep preview configuration independent of executable workspace config files.
   notebook.initConfig = async (config) => { notebook.config = { ...defaultConfig(), ...config }; };
@@ -193,6 +195,20 @@ async function render(request) {
     plantumlServer: '', krokiServer: '', webSequenceDiagramsServer: '',
     mermaidConfig: { startOnLoad: false, securityLevel: 'strict', theme: light ? 'default' : 'dark' },
   }});
+  if (notebookCache.size >= 6) {
+    const oldest = notebookCache.keys().next().value;
+    notebookCache.delete(oldest);
+  }
+  notebookCache.set(key, notebook);
+  return notebook;
+}
+
+async function render(request) {
+  const filename = path.resolve(request.filename);
+  const docDir = path.dirname(filename);
+  const docBaseUrl = pathToFileURL(docDir + path.sep).href;
+  const light = request.theme === 'light';
+  const notebook = await getNotebook(docDir, light);
   const engine = notebook.getNoteMarkdownEngine(path.basename(filename));
   const source = request.markdown
     ? preprocessImageLinks(preprocessDoubleBacktickFences(request.markdown))
@@ -247,17 +263,35 @@ async function render(request) {
 }
 
 if (require.main === module) {
-  let input = '';
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', chunk => { input += chunk; });
-  process.stdin.on('end', async () => {
-    try {
-      const result = await render(JSON.parse(input));
-      process.stdout.write(JSON.stringify(result));
-    } catch (error) {
-      process.stdout.write(JSON.stringify({ error: String(error.message || error) }));
-      process.exitCode = 1;
-    }
-  });
+  if (process.argv.includes('--worker')) {
+    const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+    (async () => {
+      for await (const line of rl) {
+        if (!line.trim()) continue;
+        let id = 0;
+        try {
+          const req = JSON.parse(line);
+          id = req.id || 0;
+          const result = await render(req);
+          process.stdout.write(JSON.stringify({ id, html: result.html }) + '\n');
+        } catch (error) {
+          process.stdout.write(JSON.stringify({ id, error: String(error.message || error) }) + '\n');
+        }
+      }
+    })();
+  } else {
+    let input = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', chunk => { input += chunk; });
+    process.stdin.on('end', async () => {
+      try {
+        const result = await render(JSON.parse(input));
+        process.stdout.write(JSON.stringify(result));
+      } catch (error) {
+        process.stdout.write(JSON.stringify({ error: String(error.message || error) }));
+        process.exitCode = 1;
+      }
+    });
+  }
 }
 module.exports = { render };

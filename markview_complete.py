@@ -4,14 +4,14 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QKeySequence, QPainter, QTextCursor
 from PySide6.QtWidgets import (
     QFrame, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
     QStyledItemDelegate, QStyle, QVBoxLayout,
 )
 
-from markview_syntax import is_fence_close, parse_fence_open
+from markview_syntax import LANG_SPECS, is_fence_close, parse_fence_open, resolve_lang_id
 from markview_theme import THEMES
 
 IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.bmp', '.ico', '.avif'}
@@ -54,35 +54,63 @@ HTML_TAGS = [
     ('svg', '<svg></svg>', 'Vector graphic', 5),
 ]
 
-FENCE_LANGUAGES = [
-    ('python', 'Python code block'),
-    ('javascript', 'JavaScript code block'),
-    ('typescript', 'TypeScript code block'),
-    ('bash', 'Bash shell script'),
+POPULAR_FENCE_LANGS = frozenset({
+    'python', 'c', 'cpp', 'javascript', 'typescript', 'bash', 'rust', 'go', 'java',
+    'csharp', 'html', 'css', 'json', 'sql', 'yaml', 'toml', 'mermaid', 'dockerfile',
+})
+
+EXTRA_FENCE_ALIASES = [
     ('sh', 'Shell script'),
-    ('json', 'JSON data'),
-    ('yaml', 'YAML configuration'),
-    ('toml', 'TOML configuration'),
-    ('html', 'HTML markup'),
-    ('css', 'CSS stylesheet'),
-    ('sql', 'SQL query'),
-    ('c', 'C source'),
-    ('cpp', 'C++ source'),
-    ('rust', 'Rust source'),
-    ('go', 'Go source'),
-    ('java', 'Java source'),
-    ('markdown', 'Markdown snippet'),
-    ('mermaid', 'Mermaid diagram'),
-    ('dot', 'Graphviz diagram'),
+    ('zsh', 'Zsh shell script'),
+    ('c++', 'C++ source'),
+    ('c#', 'C# source'),
+    ('f#', 'F# source'),
+    ('jsx', 'React JSX'),
+    ('tsx', 'React TSX'),
+    ('xml', 'XML markup'),
+    ('svg', 'SVG vector XML'),
+    ('vue', 'Vue SFC'),
+    ('svelte', 'Svelte component'),
+    ('scss', 'SCSS stylesheet'),
+    ('ini', 'INI config'),
+    ('env', '.env configuration'),
+    ('terraform', 'Terraform / HCL'),
+    ('asm', 'Assembly (x86/ARM/RISC-V)'),
+    ('nasm', 'NASM x86 assembly'),
+    ('arm64', 'ARM64 assembly'),
+    ('docker', 'Dockerfile'),
+    ('make', 'Makefile'),
+    ('tex', 'LaTeX / TeX'),
+    ('proto', 'Protocol Buffers'),
+    ('vim', 'Vim script'),
+    ('bat', 'Windows Batch'),
+    ('ps1', 'PowerShell script'),
+    ('objective-c', 'Objective-C source'),
+    ('graphviz', 'Graphviz DOT diagram'),
+    ('postgres', 'PostgreSQL SQL'),
+    ('mysql', 'MySQL SQL'),
+    ('sqlite', 'SQLite SQL'),
+    ('hlsl', 'HLSL shader'),
+    ('wgsl', 'WGSL WebGPU shader'),
+    ('systemverilog', 'SystemVerilog HDL'),
+    ('scheme', 'Scheme / Lisp'),
+    ('racket', 'Racket / Lisp'),
+    ('delphi', 'Delphi / Pascal'),
+    ('arduino', 'Arduino C++'),
+    ('bazel', 'Bazel / Starlark'),
+    ('gradle', 'Gradle / Groovy'),
     ('vega-lite', 'Vega-Lite chart'),
     ('vega', 'Vega chart'),
     ('wavedrom', 'WaveDrom timing diagram'),
-    ('powershell', 'PowerShell script'),
-    ('diff', 'Diff / patch'),
-    ('xml', 'XML markup'),
-    ('ini', 'INI config'),
-    ('dockerfile', 'Dockerfile'),
-    ('plaintext', 'Plain text'),
+]
+
+FENCE_LANGUAGES = [
+    (spec.name, spec.description or spec.name)
+    for spec in LANG_SPECS[:-1]
+] + [
+    ('vega-lite', 'Vega-Lite chart'),
+    ('vega', 'Vega chart'),
+    ('wavedrom', 'WaveDrom timing diagram'),
 ]
 
 MERMAID_ITEMS = [
@@ -572,14 +600,34 @@ class CompletionEngine:
         used = Counter(m.group(2).lower() for m in FENCE_RE.finditer(text) if m.group(2))
         seen = set()
         items = []
-        for lang, detail in FENCE_LANGUAGES:
-            score = fuzzy_score(prefix, lang)
-            if score is None:
+        for spec in LANG_SPECS[:-1]:
+            best_score = fuzzy_score(prefix, spec.name)
+            if prefix:
+                for alias in spec.aliases:
+                    s = fuzzy_score(prefix, alias)
+                    if s is not None:
+                        adj = s - 2.0
+                        if best_score is None or adj > best_score:
+                            best_score = adj
+            if best_score is None:
                 continue
-            seen.add(lang)
-            boost = 25.0 + min(used[lang] * 5.0, 20.0) if used[lang] else 0.0
-            note = f'{detail} (used)' if used[lang] else detail
-            items.append(CompletionItem(lang, lang, 'LANG', note, score=score + boost))
+            seen.add(spec.name)
+            detail = spec.description or spec.name
+            boost = 25.0 + min(used[spec.name] * 5.0, 20.0) if used[spec.name] else 0.0
+            if not prefix and spec.name in POPULAR_FENCE_LANGS:
+                boost += 20.0
+            note = f'{detail} (used)' if used[spec.name] else detail
+            items.append(CompletionItem(spec.name, spec.name, 'LANG', note, score=best_score + boost))
+        if prefix:
+            for alias, detail in EXTRA_FENCE_ALIASES:
+                if alias in seen:
+                    continue
+                score = fuzzy_score(prefix, alias)
+                if score is not None:
+                    seen.add(alias)
+                    boost = 25.0 + min(used[alias] * 5.0, 20.0) if used[alias] else -1.0
+                    note = f'{detail} (used)' if used[alias] else detail
+                    items.append(CompletionItem(alias, alias, 'LANG', note, score=score + boost))
         for lang, count in used.items():
             if lang not in seen:
                 score = fuzzy_score(prefix, lang)
@@ -785,15 +833,34 @@ class CompletionEngine:
                 continue
             score = fuzzy_score(prefix, ident)
             if score is not None:
-                seen.add(ident)
+                seen.add(ident.lower())
                 items.append(CompletionItem(ident, ident, 'CODE', f'in block ({count}x)', score=score + 25.0 + min(count * 4.0, 20.0)))
-        for kw in CODE_KEYWORDS.get(fence_lang, ()):
-            if kw in seen:
-                continue
-            score = fuzzy_score(prefix, kw)
-            if score is not None:
-                seen.add(kw)
-                items.append(CompletionItem(kw, kw, 'LANG', f'{fence_lang} keyword', score=score + 10.0))
+        lang_id = resolve_lang_id(fence_lang)
+        if 0 < lang_id < len(LANG_SPECS) - 1:
+            spec = LANG_SPECS[lang_id]
+            symbol_groups = (
+                (spec.keywords, 'keyword', 10.0),
+                (spec.types, 'type', 7.0),
+                (spec.builtins, 'builtin', 5.0),
+            )
+            for group, role, boost in symbol_groups:
+                for kw in group:
+                    low_kw = kw.lower()
+                    if low_kw in seen:
+                        continue
+                    score = fuzzy_score(prefix, kw)
+                    if score is not None:
+                        seen.add(low_kw)
+                        items.append(CompletionItem(kw, kw, 'LANG', f'{fence_lang} {role}', score=score + boost))
+        else:
+            for kw in CODE_KEYWORDS.get(fence_lang, ()):
+                low_kw = kw.lower()
+                if low_kw in seen:
+                    continue
+                score = fuzzy_score(prefix, kw)
+                if score is not None:
+                    seen.add(low_kw)
+                    items.append(CompletionItem(kw, kw, 'LANG', f'{fence_lang} keyword', score=score + 10.0))
         items.sort(key=lambda item: (-item.score, item.label))
         return start, cursor_pos, items[:14]
 
@@ -1067,6 +1134,7 @@ class CompletionPopup(QFrame):
 class MarkdownEditor(QPlainTextEdit):
     """QPlainTextEdit with JetBrains-style completion, spellcheck fixes, and safe auto-correct."""
 
+    zoomRequested = Signal(int)
     BOUNDARY_CHARS = frozenset(' \t\r\n.,;:!?)')
 
     def __init__(self, parent=None):
@@ -1414,3 +1482,13 @@ class MarkdownEditor(QPlainTextEdit):
         super().resizeEvent(event)
         if self.popup.isVisible():
             self._position_popup(self.popup.list.count())
+
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            delta = event.angleDelta().y()
+            if delta:
+                self.popup.hide()
+                self.zoomRequested.emit(1 if delta > 0 else -1)
+            event.accept()
+            return
+        super().wheelEvent(event)

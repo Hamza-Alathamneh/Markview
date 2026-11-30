@@ -1,11 +1,12 @@
 """Asynchronous Crossnote Markdown and interactive HTML rendering in Qt WebEngine."""
+import hashlib
 import html
 import json
 from pathlib import Path
 import re
 import tempfile
 
-from PySide6.QtCore import QUrl, Signal
+from PySide6.QtCore import QEvent, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWebEngineCore import (
     QWebEnginePage, QWebEngineProfile, QWebEngineSettings,
@@ -162,6 +163,7 @@ class PreviewPage(QWebEnginePage):
 class EnhancedPreview(QWebEngineView):
     anchorClicked = Signal(QUrl)
     renderStatus = Signal(str)
+    zoomRequested = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -170,6 +172,7 @@ class EnhancedPreview(QWebEngineView):
         self.mode = 'markdown'
         self.font_family = ''
         self.font_size = 12
+        self.zoom_factor = 1.0
         self.profile = QWebEngineProfile(self)
         self.interceptor = LocalResources(self.profile)
         self.profile.setUrlRequestInterceptor(self.interceptor)
@@ -193,22 +196,67 @@ class EnhancedPreview(QWebEngineView):
         self.scroll_y = 0
         self.base = QUrl()
         self.output_html = ''
+        self._cache_key = None
+        self._pending_cache_key = None
+        self._cached_target: Path | None = None
+        self._loading_timer = QTimer(self)
+        self._loading_timer.setSingleShot(True)
+        self._loading_timer.timeout.connect(self._show_loading_placeholder)
         self.loadFinished.connect(self._loaded)
+
+    def _compute_cache_key(self, source, resolved_path):
+        h = hashlib.sha256()
+        h.update(source.encode('utf-8'))
+        h.update(b'\0')
+        h.update(str(resolved_path).encode('utf-8'))
+        h.update(b'\0')
+        h.update(f'{self.theme}\0{self.font_family}\0{self.font_size}'.encode('utf-8'))
+        return h.hexdigest()
+
+    def invalidate_cache(self):
+        self._cache_key = None
+        self._pending_cache_key = None
+        self._cached_target = None
+
+    def prewarm(self, doc_dir, theme=None):
+        self.renderer.prewarm(doc_dir, theme or self.theme)
+
+    def _show_loading_placeholder(self):
+        if self.renderer.active:
+            self.setHtml(self.message_page('Rendering preview…'))
 
     def show_markdown(self, source, filename, scroll=0):
         self.cancel()
+        resolved = Path(filename).expanduser().resolve()
         self.mode = 'markdown'
         self.interceptor.allow_web_resources = False
         self.page().setBackgroundColor(QColor(THEMES[self.theme]['web_base']))
-        self.generation += 1
         self.scroll_y = scroll
-        self.base = QUrl.fromLocalFile(Path(filename).expanduser().resolve().parent.as_posix().rstrip('/') + '/')
+        self.base = QUrl.fromLocalFile(resolved.parent.as_posix().rstrip('/') + '/')
+
+        cache_key = self._compute_cache_key(source, resolved)
+        if self._cache_key == cache_key and self._cached_target and self._cached_target.is_file():
+            self.setZoomFactor(self.zoom_factor)
+            current_local = Path(self.url().toLocalFile()) if self.url().isLocalFile() else None
+            if current_local == self._cached_target:
+                self.renderStatus.emit('Enhanced preview · Crossnote · Ctrl+E: edit Markdown')
+                return
+            self.load(QUrl.fromLocalFile(str(self._cached_target)))
+            return
+
+        self.generation += 1
+        self._pending_cache_key = cache_key
         self.renderStatus.emit('Rendering enhanced preview…')
-        self.setHtml(self.message_page('Rendering preview…'))
+        # Delay placeholder briefly so ~10ms warm renders swap with zero flicker
+        if not self.output_html:
+            self.setHtml(self.message_page('Rendering preview…'))
+        else:
+            self._loading_timer.start(220)
         self.renderer.render(source, filename, self.theme, self.font_family, self.font_size)
 
     def show_html(self, source, filename, scroll=0):
         self.cancel()
+        self.invalidate_cache()
         self.mode = 'html'
         self.interceptor.allow_web_resources = True
         self.generation += 1
@@ -223,13 +271,48 @@ class EnhancedPreview(QWebEngineView):
         self._load_preview_html(prepared)
 
     def set_theme(self, theme):
+        if self.theme != theme:
+            self.invalidate_cache()
         self.theme = theme
         if self.mode == 'markdown':
             self.page().setBackgroundColor(QColor(THEMES[theme]['web_base']))
 
     def set_font(self, family, size):
-        self.font_family = family or ''
-        self.font_size = int(size) if size else 12
+        fam = family or ''
+        sz = int(size) if size else 12
+        if self.font_family != fam or self.font_size != sz:
+            self.invalidate_cache()
+        self.font_family = fam
+        self.font_size = sz
+
+    def set_zoom(self, factor):
+        self.zoom_factor = max(0.5, min(3.0, float(factor)))
+        self.setZoomFactor(self.zoom_factor)
+
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            delta = event.angleDelta().y()
+            if delta:
+                self.zoomRequested.emit(1 if delta > 0 else -1)
+            event.accept()
+            return
+        super().wheelEvent(event)
+
+    def event(self, event):
+        if event.type() == QEvent.Type.ChildPolished:
+            child = event.child()
+            if child is not None:
+                child.installEventFilter(self)
+        return super().event(event)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Wheel and (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            delta = event.angleDelta().y()
+            if delta:
+                self.zoomRequested.emit(1 if delta > 0 else -1)
+            event.accept()
+            return True
+        return super().eventFilter(obj, event)
 
     def message_page(self, content):
         c = THEMES[self.theme]
@@ -241,6 +324,8 @@ class EnhancedPreview(QWebEngineView):
             self.output_html = markup
             target = Path(self.temporary.name) / f'preview-{self.generation}.html'
             target.write_text(self.output_html, encoding='utf-8')
+            if self.mode == 'markdown':
+                self._cached_target = target
             self.load(QUrl.fromLocalFile(str(target)))
             for older in Path(self.temporary.name).glob('preview-*.html'):
                 if int(older.stem.split('-')[-1]) < self.generation - 1:
@@ -249,12 +334,15 @@ class EnhancedPreview(QWebEngineView):
             self.show_error(str(error))
 
     def _rendered(self, markup):
+        self._loading_timer.stop()
         if self.mode != 'markdown':
             return
+        self._cache_key = self._pending_cache_key
         self._load_preview_html(markup)
 
     def _loaded(self, ok):
         if ok and self.url().isLocalFile():
+            self.setZoomFactor(self.zoom_factor)
             if self.scroll_y:
                 self.page().runJavaScript(f'window.scrollTo(0, {int(self.scroll_y)})')
             if self.mode == 'html':
@@ -263,6 +351,8 @@ class EnhancedPreview(QWebEngineView):
                 self.renderStatus.emit('Enhanced preview · Crossnote · Ctrl+E: edit Markdown')
 
     def show_error(self, message):
+        self._loading_timer.stop()
+        self.invalidate_cache()
         self.renderStatus.emit('Preview could not be rendered')
         self.setHtml(self.message_page('<h2>Preview could not be rendered</h2><p>' + html.escape(message) + '</p>'))
 
@@ -286,9 +376,11 @@ class EnhancedPreview(QWebEngineView):
         )
 
     def cancel(self):
+        self._loading_timer.stop()
         self.renderer.cancel()
 
     def shutdown(self):
-        self.cancel()
+        self._loading_timer.stop()
+        self.renderer.shutdown()
         self.stop()
         self.temporary.cleanup()
