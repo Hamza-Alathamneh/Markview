@@ -40,7 +40,7 @@ if (Test-Path $InstallDir) {
     $InstallReal = (Resolve-Path $InstallDir).Path.TrimEnd("\")
     $InsideInstall = ($ScriptDir -ieq $InstallReal) -or ($ScriptDir.StartsWith("$InstallReal\", [System.StringComparison]::OrdinalIgnoreCase))
     if ($InsideInstall) {
-        foreach ($name in @("markview_app.py", "markview_complete.py", "markview_preview.py", "markview_renderer.py", "markview_settings.py", "markview_spell.py", "markview_theme.py")) {
+        foreach ($name in @("markview_app.py", "markview_complete.py", "markview_preview.py", "markview_renderer.py", "markview_settings.py", "markview_spell.py", "markview_syntax.py", "markview_theme.py")) {
             $p = Join-Path $InstallDir $name
             if (Test-Path $p) { Remove-Item -Force $p }
         }

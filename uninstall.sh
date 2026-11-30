@@ -46,6 +46,7 @@ if [ -d "$APP_DIR" ]; then
             "$APP_DIR/markview_renderer.py" \
             "$APP_DIR/markview_settings.py" \
             "$APP_DIR/markview_spell.py" \
+            "$APP_DIR/markview_syntax.py" \
             "$APP_DIR/markview_theme.py"
       rm -rf "$APP_DIR/.venv" "$APP_DIR/__pycache__" \
              "$APP_DIR/markview-files/vendor" \
