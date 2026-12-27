@@ -1,11 +1,52 @@
-use super::DiscardChoice;
+use super::{DiscardChoice, UiCommand};
+use gtk::gdk::{self, WindowState};
 use gtk::prelude::*;
 use std::path::{Path, PathBuf};
-use tao::{platform::unix::WindowExtUnix, window::Window};
+use tao::{event_loop::EventLoopProxy, platform::unix::WindowExtUnix, window::Window};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix};
 
 pub fn build_view(builder: WebViewBuilder, window: &Window) -> wry::Result<WebView> {
     builder.build_gtk(window.default_vbox().expect("GTK default vbox unavailable"))
+}
+
+fn is_fullscreen(window: &gtk::ApplicationWindow) -> bool {
+    window.window().is_some_and(|w| w.state().contains(WindowState::FULLSCREEN))
+}
+
+pub fn connect_window_controls(window: &Window, proxy: EventLoopProxy<UiCommand>) {
+    let gtk_window = window.gtk_window();
+    // Follow the window manager, including changes made with desktop shortcuts.
+    gtk_window.connect_window_state_event(move |_, event| {
+        if event.changed_mask().intersects(WindowState::MAXIMIZED | WindowState::FULLSCREEN) {
+            let _ = proxy.send_event(UiCommand::SyncWindowControls);
+        }
+        gtk::glib::Propagation::Proceed
+    });
+    gtk_window.connect_key_press_event(|window, event| {
+        if event.keyval() == gdk::keys::constants::F11
+            && !event.state().intersects(gtk::accelerator_get_default_mod_mask())
+        {
+            if is_fullscreen(window) { window.unfullscreen(); } else { window.fullscreen(); }
+            return gtk::glib::Propagation::Stop;
+        }
+        gtk::glib::Propagation::Proceed
+    });
+}
+
+pub fn toggle_maximize(window: &Window) {
+    if is_fullscreen(window.gtk_window()) {
+        window.gtk_window().unfullscreen();
+    } else {
+        window.set_maximized(!window.is_maximized());
+    }
+}
+
+pub fn sync_window_controls(window: &Window, webview: &WebView) {
+    let maximized = window.is_maximized();
+    let fullscreen = is_fullscreen(window.gtk_window());
+    let _ = webview.evaluate_script(&format!(
+        "window.__markviewWindowState?.({maximized}, {fullscreen})"
+    ));
 }
 
 pub fn open_file_dialog(window: &Window, dir: &Path) -> Option<PathBuf> {

@@ -89,6 +89,8 @@ Linked Markdown (`.md`, `.markdown`, `.mdown`, `.mkd`) and HTML (`.html`, `.htm`
 
 ## Shortcuts
 
+On Linux, use the buttons beside **Write / Preview** to minimize, maximize or restore, and close the window. Double-click the filename or empty toolbar space to maximize or restore. Windows uses its native title bar.
+
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+E | Switch source / preview |
@@ -101,6 +103,7 @@ Linked Markdown (`.md`, `.markdown`, `.mdown`, `.mkd`) and HTML (`.html`, `.htm`
 | Ctrl+S / Ctrl+Shift+S | Save / Save as |
 | Ctrl+F | Find |
 | F3 / Shift+F3 | Next / previous match |
+| F11 | Enter or exit full screen on Linux |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | Ctrl+Q | Close, with unsaved-change handling |
 

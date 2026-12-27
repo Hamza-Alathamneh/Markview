@@ -53,6 +53,12 @@ pub enum UiCommand {
     OpenExternal(String),
     OpenLocalFile(PathBuf),
     DragWindow,
+    #[cfg(target_os = "linux")]
+    Minimize,
+    #[cfg(target_os = "linux")]
+    ToggleMaximize,
+    #[cfg(target_os = "linux")]
+    SyncWindowControls,
     RequestQuit,
 }
 
@@ -649,6 +655,19 @@ fn handle_api(
     if value.get("content").and_then(|v| v.as_str()).is_some_and(|s| s.len() > MAX_DOCUMENT) {
         return json_response(&serde_json::json!({"error":"Document exceeds 5 MiB."}), 413);
     }
+    // Window actions don't read or change the document revision.
+    let window_action = match action {
+        "drag_window" => Some(UiCommand::DragWindow),
+        #[cfg(target_os = "linux")]
+        "minimize_window" => Some(UiCommand::Minimize),
+        #[cfg(target_os = "linux")]
+        "toggle_maximize" => Some(UiCommand::ToggleMaximize),
+        _ => None,
+    };
+    if let Some(command) = window_action {
+        send_ui(proxy, command);
+        return json_response(&serde_json::json!({ "ok": true }), 200);
+    }
     let gate = state.lock().unwrap().api_gate.clone();
     let _transaction = if action != "preview" { Some(gate.lock().unwrap()) } else { None };
     if action != "preview" && action != "init" {
@@ -657,6 +676,8 @@ fn handle_api(
     }
     match action {
         "init" => {
+            #[cfg(target_os = "linux")]
+            send_ui(proxy, UiCommand::SyncWindowControls);
             let mut st = state.lock().unwrap();
             let snapshot = st.snapshot();
             let text = st.content.clone();
@@ -1212,10 +1233,6 @@ fn handle_api(
                     send_ui(proxy, UiCommand::OpenExternal(payload.url));
                 }
             }
-            json_response(&serde_json::json!({ "ok": true }), 200)
-        }
-        "drag_window" => {
-            send_ui(proxy, UiCommand::DragWindow);
             json_response(&serde_json::json!({ "ok": true }), 200)
         }
         "quit" => {

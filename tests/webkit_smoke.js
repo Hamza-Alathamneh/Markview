@@ -21,6 +21,20 @@ const enter = (text, data = 'x') => { editor.value=text; editor.setSelectionRang
 const historyKey = (redo=false) => editor.dispatchEvent(new KeyboardEvent('keydown',{
   key:redo?'Z':'z',code:'KeyZ',ctrlKey:true,shiftKey:redo,bubbles:true,cancelable:true
 }));
+const controls=document.getElementById('window-controls');
+const maxButton=document.getElementById('window-maximize');
+check(controls.hidden,'native title bar does not get a duplicate set of buttons');
+window.__markviewWindowState(false,false);
+check(!controls.hidden && maxButton.title==='Maximize','frameless window exposes the controls');
+document.getElementById('window-minimize').click();
+maxButton.click();
+await wait(()=>calls.some(c=>c.url.endsWith('/minimize_window')) && calls.some(c=>c.url.endsWith('/toggle_maximize')));
+window.__markviewWindowState(true,false);
+check(maxButton.title==='Restore' && maxButton.querySelector('.restore-icon').getBoundingClientRect().width>0,'maximized window shows restore');
+window.__markviewWindowState(true,true);
+check(maxButton.title.includes('Exit full screen'),'full screen can be exited with the mouse');
+window.__markviewWindowState(false,false);
+check(controls.getBoundingClientRect().right<=innerWidth && maxButton.getAttribute('aria-label')==='Maximize','restored controls fit in the toolbar');
 editor.focus();
 editor.setSelectionRange(2,9);
 document.execCommand('insertText',false,'Editor');
@@ -307,8 +321,12 @@ check(isolationReport.local,'interactive preview can fetch adjacent JSON');
 check(editor.value !== 'COMPROMISED','preview did not change editor text');
 document.querySelector('#btn-toggle .write').click();
 enter('<p>Last keystroke before close</p>');
+document.getElementById('window-close').click();
+await wait(()=>!editor.readOnly && calls.some(c=>c.url.endsWith('/quit')));
+check(calls.findLast(c=>c.url.endsWith('/quit')).body.content === editor.value,'close button includes latest text and cancel keeps editing');
+enter('<p>Another edit before native close</p>');
 window.__markviewRequestClose();
-await wait(()=>calls.some(c=>c.url.endsWith('/quit')));
+await wait(()=>calls.filter(c=>c.url.endsWith('/quit')).length===2);
 check(calls.findLast(c=>c.url.endsWith('/quit')).body.content === editor.value,'native close handler includes latest text');
 window.testResult={ok:true,passed:window.testPassed};
 })().catch(e=>{window.testResult={ok:false,error:String(e),passed:window.testPassed};});

@@ -162,6 +162,8 @@ fn main() {
         wb = wb.with_window_icon(Some(icon));
     }
     let window = wb.build(&event_loop).expect("Failed to create Markview window");
+    #[cfg(target_os = "linux")]
+    connect_window_controls(&window, proxy.clone());
 
     let app_url = format!("http://127.0.0.1:{port}/app/{token}/");
     let local_origin = format!("http://127.0.0.1:{port}/");
@@ -269,6 +271,12 @@ fn main() {
                     UiCommand::DragWindow => {
                         let _ = window.drag_window();
                     }
+                    #[cfg(target_os = "linux")]
+                    UiCommand::Minimize => window.set_minimized(true),
+                    #[cfg(target_os = "linux")]
+                    UiCommand::ToggleMaximize => toggle_maximize(&window),
+                    #[cfg(target_os = "linux")]
+                    UiCommand::SyncWindowControls => sync_window_controls(&window, &webview),
                     UiCommand::RequestQuit => {
                         renderer::shutdown_crossnote_worker();
                         *control_flow = ControlFlow::Exit;

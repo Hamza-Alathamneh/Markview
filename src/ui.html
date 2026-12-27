@@ -223,6 +223,17 @@ kbd { font-family: inherit; font-size: 11px; color: var(--muted); margin-left: a
   background: var(--base); box-shadow: 0 1px 4px #16133c20; color: var(--accent); font-weight: 650;
 }
 #btn-scripts { color: var(--accent); background: var(--wash); }
+#window-controls {
+  display: flex; flex: none; align-items: center; gap: 3px; margin-left: 10px;
+}
+#window-controls::before {
+  content: ''; width: 1px; height: 20px; margin-right: 7px; background: var(--border);
+}
+#window-controls button { width: 32px; padding: 0; border-radius: 50%; }
+#window-controls svg { width: 16px; height: 16px; stroke-width: 1.6; }
+#window-controls #window-close { background: var(--button); color: var(--text); }
+#window-controls #window-close:hover { background: #c93648; color: white; }
+#window-maximize.restore .maximize-icon, #window-maximize:not(.restore) .restore-icon { display: none; }
 .details-row {
   min-height: 45px; gap: 1px; padding: 0 22px;
   border-bottom: 1px solid var(--line);
@@ -260,6 +271,19 @@ kbd { font-family: inherit; font-size: 11px; color: var(--muted); margin-left: a
 @media (max-width: 940px) {
   .toolbar:has(#btn-scripts:not([hidden])) #doc-state { display: none; }
   #btn-scripts { font-size: 12px; }
+}
+@media (max-width: 1040px) {
+  #window-controls { gap: 1px; margin-left: 5px; }
+  #window-controls::before { margin-right: 4px; }
+  .toolbar:has(#window-controls:not([hidden])) #doc-state {
+    overflow: hidden; white-space: nowrap; width: 6px;
+  }
+}
+@media (max-width: 700px), (min-width: 861px) and (max-width: 940px) {
+  .toolbar:has(#window-controls:not([hidden])) { padding: 0 7px; }
+  .toolbar:has(#window-controls:not([hidden])) #sidebar-toggle { margin-right: 0; }
+  .toolbar:has(#window-controls:not([hidden])) .mode { padding: 0 6px; }
+  .toolbar:has(#window-controls:not([hidden])) .doc-icon { display: none; }
 }
 .search-row {
   display: none;
@@ -907,6 +931,18 @@ input { accent-color: var(--active); }
       <span class="mode write"><svg aria-hidden="true" class="write-icon" viewBox="0 0 24 24"><path d="M4 20l4-1L21 6l-3-3L5 16l-1 4ZM15 6l3 3M13 20h7"/></svg><span id="source-label">Write</span></span>
       <span class="mode read"><svg aria-hidden="true" class="read-icon" viewBox="0 0 24 24"><path d="M2 12Q6 5 12 5T22 12Q18 19 12 19T2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></svg>Preview</span>
     </button>
+    <div id="window-controls" role="group" aria-label="Window controls" hidden>
+      <button id="window-minimize" title="Minimize" aria-label="Minimize">
+        <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M4 14h12"/></svg>
+      </button>
+      <button id="window-maximize" title="Maximize" aria-label="Maximize">
+        <svg aria-hidden="true" class="maximize-icon" viewBox="0 0 20 20"><rect x="4" y="4" width="12" height="12" rx="2"/></svg>
+        <svg aria-hidden="true" class="restore-icon" viewBox="0 0 20 20"><path d="M7 6V4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-2"/><rect x="3" y="7" width="10" height="10" rx="1.5"/></svg>
+      </button>
+      <button id="window-close" title="Close (Ctrl+Q)" aria-label="Close window">
+        <svg aria-hidden="true" viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></svg>
+      </button>
+    </div>
   </div>
   <div class="details-row">
     <div id="format-tools" role="group" aria-label="Markdown formatting"><button type="button" data-action="heading" title="Heading" aria-label="Heading"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5v14M16 5v14M5 12h11M19 16l2-1v5"/></svg></button><button type="button" data-action="bold" title="Bold" aria-label="Bold"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M7 4h6a4 4 0 0 1 0 8H7zm0 8h7a4 4 0 0 1 0 8H7z"/></svg></button><button type="button" data-action="italic" title="Italic" aria-label="Italic"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 5h8M6 19h8M14 5l-4 14"/></svg></button><button type="button" data-action="code" title="Inline code" aria-label="Inline code"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg></button><button type="button" data-action="link" title="Link" aria-label="Link"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 14l4-4m-6 2-2 2a4 4 0 0 0 6 6l3-3m1-5 2-2a4 4 0 0 0-6-6L9 7"/></svg></button><button type="button" data-action="list" title="Bullet list" aria-label="Bullet list"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h1m-1 6h1m-1 6h1"/></svg></button><button type="button" data-action="quote" title="Quote" aria-label="Quote"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 7h5v6q0 4-5 5m0-11v6h5M15 7h5v6q0 4-5 5m0-11v6h5"/></svg></button></div>
@@ -2523,8 +2559,6 @@ input { accent-color: var(--active); }
   sidebar.addEventListener('click', ev => {
     if (compact.matches && ev.target.closest('button:not(#btn-theme)')) toggleSidebar(false);
   }, true);
-  filenameEl.addEventListener('mousedown', startWindowDrag);
-  document.querySelector('.details-row .spacer').addEventListener('mousedown', startWindowDrag);
 
   let headings = [], sourceHeadings = [], activeHeading;
   function markHeading(index) {
@@ -2626,14 +2660,26 @@ input { accent-color: var(--active); }
     }
   };
 
-  /* ---- Frameless toolbar window dragging ---- */
-  function startWindowDrag(ev) {
-    if (ev.button !== 0) return;
-    ev.preventDefault();
-    api('drag_window', {});
+  /* Linux supplies the actual window state. Windows keeps its native title bar. */
+  const windowControls = byId('window-controls');
+  const maximize = byId('window-maximize');
+  window.__markviewWindowState = (maximized, fullscreen) => {
+    windowControls.hidden = false;
+    maximize.classList.toggle('restore', maximized || fullscreen);
+    maximize.title = fullscreen ? 'Exit full screen (F11)' : maximized ? 'Restore' : 'Maximize';
+    maximize.setAttribute('aria-label', maximize.title);
+  };
+  byId('window-minimize').onclick = () => api('minimize_window').catch(showError);
+  maximize.onclick = () => api('toggle_maximize').catch(showError);
+  byId('window-close').onclick = window.__markviewRequestClose;
+  for (const area of document.querySelectorAll('.brand, #filename, .toolbar .spacer, .details-row .spacer')) {
+    area.addEventListener('mousedown', ev => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      if (ev.detail === 2 && !windowControls.hidden) maximize.click();
+      else api('drag_window').catch(showError);
+    });
   }
-  document.querySelector('.toolbar .spacer').addEventListener('mousedown', startWindowDrag);
-  document.querySelector('.brand').addEventListener('mousedown', startWindowDrag);
 
   /* ---- Toolbar buttons ---- */
   document.getElementById('btn-new').onclick = newFile;
