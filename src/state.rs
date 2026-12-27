@@ -400,8 +400,22 @@ impl AppState {
     }
 
     pub fn has_external_change(&self, target: &Path) -> Result<bool, String> {
-        if self.path.as_deref() != Some(target) {
-            return Ok(false);
+        let Some(current) = self.path.as_deref() else { return Ok(false) };
+        if current != target {
+            // Save As can return a different spelling (e.g. a Windows short path)
+            // for the open file. Resolve the parent alone if the file was deleted.
+            let resolved = match canonicalize(target) {
+                Ok(path) => path,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
+                        return Ok(false);
+                    };
+                    let Ok(dir) = canonicalize(parent) else { return Ok(false) };
+                    dir.join(name)
+                }
+                Err(e) => return Err(format!("Cannot check file: {e}")),
+            };
+            if current != resolved { return Ok(false); }
         }
         if fs::metadata(target).is_ok_and(|m| !m.is_file() || m.len() != self.original_bytes.len() as u64) {
             return Ok(true);

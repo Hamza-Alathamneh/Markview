@@ -72,7 +72,7 @@ fn diagrams_math_and_callouts() {
 
 #[test]
 fn imports_links_and_script_policy() {
-    let dir = temp_dir("imports");
+    let dir = temp_dir("import notes");
     let file = dir.join("notes.md");
     let part = dir.join("part.md");
     fs::write(&part, "## Imported heading\n\nIncluded text.").unwrap();

@@ -39,7 +39,8 @@ pub(crate) fn temp_dir(name: &str) -> TestDir {
     std::fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
     #[cfg(windows)]
     std::fs::create_dir(&path).unwrap();
-    TestDir(path)
+    // Windows TEMP may contain an 8.3 alias while opened documents use long paths.
+    TestDir(crate::state::canonicalize(path).unwrap())
 }
 
 #[cfg(target_os = "linux")]
@@ -198,9 +199,16 @@ fn file_io_preserves_bom_crlf_and_detects_external_changes() {
         "# Hi\r\n\r\n**text**  \r\nمرحبا\r\n"
     );
 
-    // External disk change detected
+    // Check both the canonical path and an alternate spelling from a save dialog.
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    let alias = dir.join("sub/../notes.md");
+    assert!(!st.has_external_change(&alias).unwrap());
     std::fs::write(&file, b"changed externally").unwrap();
     assert!(st.has_external_change(&file).unwrap());
+    assert!(st.has_external_change(&alias).unwrap());
+    assert!(!st.has_external_change(&dir.join("other.md")).unwrap());
+    std::fs::remove_file(&file).unwrap();
+    assert!(st.has_external_change(&alias).unwrap());
 
     // HTML detection & image insertion
     let html_file = dir.join("demo.html");

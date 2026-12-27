@@ -73,7 +73,13 @@ function resolveMediaSrc(src, docDir, docBaseUrl) {
     return trimmed;
   }
 
-  if (/^file:\/\//i.test(trimmed)) return trimmed;
+  if (/^file:\/\//i.test(trimmed)) {
+    // Crossnote lowercases the drive in relative links. Give all three link
+    // forms the same asset URL without changing the rest of the filename.
+    return process.platform === 'win32'
+      ? trimmed.replace(/^file:\/\/\/[a-z]:/i, prefix => 'file:///' + prefix.slice(-2).toUpperCase())
+      : trimmed;
+  }
   const match = trimmed.match(/^([^?#]*)(.*)$/);
   const rawPath = match ? match[1] : trimmed;
   const suffix = match ? match[2] : '';
@@ -113,7 +119,9 @@ async function getNotebook(docDir, light) {
     parser.validateLink = href => /^file:\/\/(?:\/|localhost\/)/i.test(href.trim()) || validateLink(href);
     return parser;
   };
-  await notebook.init({ notebookPath: docDir, config: {
+  // Crossnote parses this as a URI. A raw Windows drive letter becomes a scheme
+  // and makes imports resolve on the worker's current drive.
+  await notebook.init({ notebookPath: pathToFileURL(docDir).href, config: {
     previewTheme: light ? 'github-light.css' : 'github-dark.css',
     codeBlockTheme: light ? 'github.css' : 'github-dark.css',
     mathRenderingOption: 'KaTeX',
