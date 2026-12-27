@@ -1,0 +1,39 @@
+[package]
+name = "markview"
+version = "2.0.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+description = "Native Rust Markdown and interactive HTML editor with Crossnote preview on Linux and Windows"
+
+[dependencies]
+flate2 = "1"
+open = "5"
+png = "0.17"
+pulldown-cmark = "0.12"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tao = "0.30"
+tiny_http = "0.12"
+wry = "0.47"
+url = "2"
+getrandom = { version = "0.2", features = ["std"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
+dunce = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+
+[dev-dependencies]
+sha2 = "0.10"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+webkit2gtk = { version = "2.0", features = ["v2_40"] }

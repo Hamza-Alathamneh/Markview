@@ -1,9 +1,38 @@
-cat << 'EOF' > .gitignore
-.venv/
-__pycache__/
-*.py[cod]
-*.egg-info/
-dist/
-build/
-EOF
-*.swp
+/target/
+
+# Local credentials, developer settings and signing keys
+.env
+.env.*
+!.env.example
+.cargo/credentials
+.cargo/credentials.toml
+.markview-signing/
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+*.kdbx
+id_rsa
+id_ed25519
+.idea/
+.vscode/
+
+# User data, build output and local release checks
+/settings.json
+/WebView2/
+/markview-files/runtime/
+/markview.exe
+/WebView2Loader.dll
+/Markview-*.zip
+*.pdb
+*.dmp
+*.log
+*.bak
+*.tmp
+*.sw?
+*~
+.DS_Store
+Thumbs.db
+gitleaks-report*.json

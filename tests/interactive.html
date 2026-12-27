@@ -1,0 +1,14 @@
+<!doctype html><html class="dark"><head>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>tailwind.config = {darkMode:'class'};</script>
+</head><body><h1 class="w-8 flex dark:bg-black">Interactive</h1>
+<script>(async () => {
+const report = {type:'test-isolation'};
+try { parent.document.getElementById('editor').value = 'COMPROMISED'; report.dom = false; } catch { report.dom = true; }
+report.local = (await (await fetch('data.json')).json()).local;
+try { const response = await fetch(document.referrer.replace(/app\/browser-test\/.*$/, 'api/browser-test/new'), {method:'POST', headers:{'Content-Type':'application/json','X-Markview-Editor':'1'}, body:'{}'}); report.api = !response.ok; } catch { report.api = true; }
+await new Promise(resolve => setTimeout(resolve, 350));
+const style = getComputedStyle(document.querySelector('h1'));
+report.styled = style.width === '32px' && style.display === 'flex' && style.backgroundColor === 'rgb(0, 0, 0)';
+parent.postMessage(report, '*');
+})();</script></body></html>

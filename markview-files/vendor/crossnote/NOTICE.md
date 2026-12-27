@@ -7,7 +7,7 @@ Crossnote is developed at <https://github.com/shd101wyy/crossnote>.
 The engine is copied locally so Markview does not depend on a VS Code installation.
 The adapter exposes four existing internal exports and removes the CLI autorun;
 the rendering implementation is unchanged. The pinned source and resulting hashes
-are recorded in `PROVENANCE.json`. Reproduce with `../../vendor_crossnote.py`.
+are recorded in `PROVENANCE.json`. Reproduce with `../../../examples/vendor_crossnote.rs`.
 
 The upstream NCSA license is preserved in `LICENSE.md`. Bundled dependency license
 notices remain embedded in `engine.cjs` and the copied assets. Asset versions are

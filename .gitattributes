@@ -1,0 +1,9 @@
+# Preserve vendored checksums and LF-based editor fixtures on Windows.
+*.sh text eol=lf
+/markview text eol=lf
+*.rs text eol=lf
+*.js text eol=lf
+*.cjs text eol=lf
+*.html text eol=lf
+tests/*.md text eol=lf
+markview-files/vendor/** -text

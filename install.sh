@@ -1,98 +1,79 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
-APP_DIR="$BIN_DIR/markview-app"
-DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
-APPLICATIONS_DIR="$DATA_DIR/applications"
-ICONS_DIR="$DATA_DIR/icons"
-ICON_FILE="$ICONS_DIR/markview.png"
-BIN_LINK="$BIN_DIR/markview"
+repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+usage() {
+  echo 'Usage: ./install.sh [--check | --deps-only | --help]'
+  echo '  --check      Check build and runtime requirements without installing anything.'
+  echo '  --deps-only  Set up the dependencies without installing Markview.'
+}
+if (( $# > 1 )); then usage >&2; exit 2; fi
+case "${1:-}" in
+  --help|-h) usage; exit 0 ;;
+  ''|--check|--deps-only) ;;
+  *) usage >&2; exit 2 ;;
+esac
+if [[ -n "${SUDO_USER:-}" && $EUID == 0 ]]; then
+  echo 'Run ./install.sh as your regular user. Only the package manager needs elevation.' >&2
+  exit 1
+fi
+source "$repo/scripts/dependencies.sh"
+if [[ $# -eq 1 ]]; then ensure_dependencies "$1"; exit 0; fi
 
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "Error: python3 is required." >&2
+bin="${XDG_BIN_HOME:-$HOME/.local/bin}"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+app="$bin/markview-app"
+target="${CARGO_TARGET_DIR:-$repo/target}"
+link="$bin/markview"
+icon="$data/icons/markview.png"
+desktop="$data/applications/markview.desktop"
+
+if [[ "$repo" -ef "$app" || "$repo/markview" -ef "$link" ]]; then
+  echo "Choose an XDG_BIN_HOME separate from the checkout." >&2
+  exit 1
+fi
+if [[ ( -L "$link" && "$(readlink -- "$link")" != markview-app/markview && "$(readlink -- "$link")" != "$app/markview" ) ||
+      ( -e "$link" && ! -L "$link" ) || -L "$app" || -L "$app/markview-files" || -L "$app/markview-files/vendor" ]]; then
+  echo "Conflicting file or symlink in $bin. Choose a different XDG_BIN_HOME." >&2
   exit 1
 fi
 
-mkdir -p "$APP_DIR/markview-files" "$APPLICATIONS_DIR" "$ICONS_DIR"
+ensure_dependencies install
+node --no-deprecation -e 'if (!require(process.argv[1]).Notebook) process.exit(1)' \
+  "$repo/markview-files/vendor/crossnote/engine.cjs"
+echo "Building Markview with $(rustc --version)…"
+cargo build --release --locked --manifest-path "$repo/Cargo.toml" --target-dir "$target"
+"$target/release/markview" --help >/dev/null
+mkdir -p "$app" "$data/icons" "$data/applications"
+stage="$(mktemp -d "$app/.install.XXXXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+install -m 755 "$target/release/markview" "$stage/markview"
+mkdir -p "$app/markview-files"
+install -m 644 "$repo"/markview-files/{en_words.txt.gz,icon.png} "$repo/LICENSE" "$app/markview-files/"
+cp -a "$repo/markview-files/vendor" "$app/markview-files/"
+mv -fT -- "$stage/markview" "$app/markview"
+touch "$app/.markview-installed"
+ln -sfnT markview-app/markview "$link"
 
-if [ "$(cd "$SCRIPT_DIR" && pwd -P)" != "$(cd "$APP_DIR" && pwd -P)" ]; then
-  cp "$SCRIPT_DIR/markview" "$APP_DIR/markview"
-  cp "$SCRIPT_DIR/markview_app.py" "$APP_DIR/markview_app.py"
-  cp "$SCRIPT_DIR/markview_complete.py" "$APP_DIR/markview_complete.py"
-  cp "$SCRIPT_DIR/markview_preview.py" "$APP_DIR/markview_preview.py"
-  cp "$SCRIPT_DIR/markview_renderer.py" "$APP_DIR/markview_renderer.py"
-  cp "$SCRIPT_DIR/markview_settings.py" "$APP_DIR/markview_settings.py"
-  cp "$SCRIPT_DIR/markview_spell.py" "$APP_DIR/markview_spell.py"
-  cp "$SCRIPT_DIR/markview_syntax.py" "$APP_DIR/markview_syntax.py"
-  cp "$SCRIPT_DIR/markview_theme.py" "$APP_DIR/markview_theme.py"
-  cp "$SCRIPT_DIR/markview-files/render.cjs" "$APP_DIR/markview-files/render.cjs"
-  cp "$SCRIPT_DIR/markview-files/en_words.txt.gz" "$APP_DIR/markview-files/en_words.txt.gz"
-  cp "$SCRIPT_DIR/markview-files/icon.png" "$APP_DIR/markview-files/icon.png"
-  chmod 644 "$APP_DIR/markview-files/icon.png"
-
-  rm -rf "$APP_DIR/markview-files/vendor"
-  cp -a "$SCRIPT_DIR/markview-files/vendor" "$APP_DIR/markview-files/vendor"
+install -m 644 "$repo/markview-files/icon.png" "$icon"
+while IFS= read -r line; do
+  case "$line" in
+    Exec=*) printf 'Exec="%s" %%f\n' "${link//%/%%}" ;;
+    TryExec=*) printf 'TryExec=%s\n' "$link" ;;
+    Icon=*) printf 'Icon=%s\n' "$icon" ;;
+    *) printf '%s\n' "$line" ;;
+  esac
+done < "$repo/markview-files/markview.desktop" > "$desktop"
+if command -v update-desktop-database >/dev/null; then
+  update-desktop-database "$data/applications" || true
 fi
 
-PYTHON_SHEBANG="#!/usr/bin/env python3"
-if ! python3 -c "import PySide6.QtWebEngineWidgets" >/dev/null 2>&1; then
-  python3 -m venv "$APP_DIR/.venv"
-  "$APP_DIR/.venv/bin/pip" install --disable-pip-version-check -q --upgrade pip
-  "$APP_DIR/.venv/bin/pip" install --disable-pip-version-check -q -r "$SCRIPT_DIR/requirements.txt"
-  PYTHON_SHEBANG="#!$APP_DIR/.venv/bin/python3"
+desktop_dir="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
+desktop_dir="${desktop_dir:-$HOME/Desktop}"
+if [[ -d "$desktop_dir" && "$desktop_dir" != "$HOME" ]]; then
+  install -m 755 "$desktop" "$desktop_dir/markview.desktop"
 fi
-
-python3 - "$APP_DIR/markview" "$PYTHON_SHEBANG" <<'EOF'
-import pathlib
-import sys
-
-target = pathlib.Path(sys.argv[1])
-lines = target.read_text(encoding="utf-8").splitlines(keepends=True)
-lines[0] = sys.argv[2] + "\n"
-target.write_text("".join(lines), encoding="utf-8")
-EOF
-chmod 755 "$APP_DIR/markview"
-
-ln -sfn "markview-app/markview" "$BIN_LINK"
-
-cp "$SCRIPT_DIR/markview-files/icon.png" "$ICON_FILE"
-chmod 644 "$ICON_FILE"
-
-DESKTOP_FILE="$APPLICATIONS_DIR/markview.desktop"
-python3 - "$SCRIPT_DIR/markview-files/markview.desktop" "$DESKTOP_FILE" "$BIN_LINK" "$ICON_FILE" <<'EOF'
-import pathlib
-import sys
-
-src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
-out = []
-exec_bin, icon_path = sys.argv[3], sys.argv[4]
-for line in src:
-    if line.startswith("Exec="):
-        out.append(f"Exec={exec_bin} %f")
-    elif line.startswith("TryExec="):
-        out.append(f"TryExec={exec_bin}")
-    elif line.startswith("Icon="):
-        out.append(f"Icon={icon_path}")
-    else:
-        out.append(line)
-pathlib.Path(sys.argv[2]).write_text("\n".join(out) + "\n", encoding="utf-8")
-EOF
-chmod 644 "$DESKTOP_FILE"
-
-if command -v update-desktop-database >/dev/null 2>&1; then
-  update-desktop-database "$APPLICATIONS_DIR" >/dev/null 2>&1 || true
-fi
-
-DESKTOP_DIR=""
-if command -v xdg-user-dir >/dev/null 2>&1; then
-  DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
-fi
-if [ -z "$DESKTOP_DIR" ] && [ -d "$HOME/Desktop" ]; then
-  DESKTOP_DIR="$HOME/Desktop"
-fi
-if [ -n "$DESKTOP_DIR" ] && [ "$DESKTOP_DIR" != "$HOME" ] && [ -d "$DESKTOP_DIR" ]; then
-  cp "$DESKTOP_FILE" "$DESKTOP_DIR/markview.desktop"
-  chmod 755 "$DESKTOP_DIR/markview.desktop"
+printf 'Installed Markview at %s\n' "$link"
+if [[ ":$PATH:" != *":$bin:"* ]]; then
+  printf 'Launch from the applications menu or add %s to PATH.\n' "$bin"
 fi

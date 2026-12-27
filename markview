@@ -1,6 +1,9 @@
-#!/usr/bin/env python3
-"""Launch the native Markview Markdown editor."""
-from markview_app import main
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+#!/usr/bin/env bash
+set -euo pipefail
+repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$repo/scripts/dependencies.sh"
+if ! select_rust; then
+  echo "Run $repo/install.sh --deps-only to set up Rust and desktop dependencies." >&2
+  exit 1
+fi
+exec cargo run --quiet --release --locked --manifest-path "$repo/Cargo.toml" -- "$@"

@@ -1,58 +1,36 @@
-param(
-    [switch]$Purge
-)
+#Requires -Version 5.1
+[CmdletBinding()]
+param([switch]$Purge)
 
-$ErrorActionPreference = "Stop"
-$ProgressPreference = "SilentlyContinue"
-
-$ScriptDir = (Resolve-Path $PSScriptRoot).Path.TrimEnd("\")
-$LocalAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $HOME "AppData\Local" }
-$InstallDir = Join-Path $LocalAppData "Markview"
-$BinDir = Join-Path $InstallDir "bin"
-
-$DesktopDir = [Environment]::GetFolderPath("Desktop")
-if ($DesktopDir) {
-    $DesktopShortcut = Join-Path $DesktopDir "Markview.lnk"
-    if (Test-Path $DesktopShortcut) {
-        Remove-Item -Force $DesktopShortcut
-    }
+$ErrorActionPreference = 'Stop'
+if ($env:OS -ne 'Windows_NT') { throw 'Run uninstall.ps1 on Windows.' }
+. "$PSScriptRoot\scripts\windows.ps1"
+$root = Join-Path $env:LOCALAPPDATA 'Markview'
+$bin = Join-Path $root 'bin'
+$exe = Join-Path $bin 'markview.exe'
+Assert-MarkviewFolder $root
+Assert-MarkviewFolder $bin
+if (Get-Process -Name markview -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) {
+    throw 'Save your work and close Markview before uninstalling.'
 }
-
-$ProgramsDir = [Environment]::GetFolderPath("Programs")
-if ($ProgramsDir) {
-    $StartShortcut = Join-Path $ProgramsDir "Markview.lnk"
-    if (Test-Path $StartShortcut) {
-        Remove-Item -Force $StartShortcut
-    }
-}
-
-$UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if ($UserPath) {
-    $NormBin = $BinDir.TrimEnd("\")
-    $Original = @($UserPath -split ";" | Where-Object { $_ })
-    $Filtered = @($Original | Where-Object { $_.TrimEnd("\") -ine $NormBin })
-    if ($Filtered.Count -ne $Original.Count) {
-        [Environment]::SetEnvironmentVariable("Path", ($Filtered -join ";"), "User")
-    }
-}
-
-if (Test-Path $InstallDir) {
-    $InstallReal = (Resolve-Path $InstallDir).Path.TrimEnd("\")
-    $InsideInstall = ($ScriptDir -ieq $InstallReal) -or ($ScriptDir.StartsWith("$InstallReal\", [System.StringComparison]::OrdinalIgnoreCase))
-    if ($InsideInstall) {
-        foreach ($name in @("markview_app.py", "markview_complete.py", "markview_preview.py", "markview_renderer.py", "markview_settings.py", "markview_spell.py", "markview_syntax.py", "markview_theme.py")) {
-            $p = Join-Path $InstallDir $name
-            if (Test-Path $p) { Remove-Item -Force $p }
+if (Test-Path -LiteralPath "$bin\.markview-installed") {
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($file in Get-MarkviewShortcuts) {
+        if ((Test-Path -LiteralPath $file) -and $shell.CreateShortcut($file).TargetPath -eq $exe) {
+            Remove-Item -LiteralPath $file -Force
         }
-        foreach ($sub in @(".venv", "__pycache__", "bin", "markview-files\vendor", "markview-files\render.cjs", "markview-files\en_words.txt.gz", "markview-files\icon.png", "markview-files\icon.ico")) {
-            $p = Join-Path $InstallDir $sub
-            if (Test-Path $p) { Remove-Item -Recurse -Force $p }
-        }
-    } else {
-        Remove-Item -Recurse -Force $InstallDir
+    }
+    Remove-MarkviewFiles $bin
+    Set-MarkviewPath $bin $false
+}
+if ($Purge) {
+    Assert-MarkviewFolder "$root\WebView2"
+    foreach ($file in 'settings.json','WebView2') {
+        $path = Join-Path $root $file
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
     }
 }
-
-if ($Purge -and (Test-Path "HKCU:\Software\Markview")) {
-    Remove-Item -Path "HKCU:\Software\Markview" -Recurse -Force
+if ((Test-Path -LiteralPath $root) -and !(Get-ChildItem -LiteralPath $root -Force)) {
+    [IO.Directory]::Delete($root)
 }
+Write-Host 'Markview is uninstalled. Shared tools and runtimes were kept.'
